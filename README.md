@@ -288,16 +288,26 @@ cinlan-browser/
 
 ## Linux 特有注意事项
 
-### crashpad 拉起即死（实测踩过）
+### crashpad：`--database is required` + SIGTRAP（实测踩过）
 
-部分精简内核/无 dbus 环境，`chrome_crashpad_handler` 报 `--database is required`
-然后带崩主进程——窗口永远起不来、调试端口永远不开。解法：
+现象：窗口永远起不来、调试端口不开，`dmesg` 看到 `trap int3`。
+
+**根因**：Chrome 传给 crashpad handler 的 `--database=` 路径由 `$HOME` 推导
+（`$HOME/.config/<app>/Crash Reports`）。`$HOME` 不存在或不可写时参数缺失，
+handler 秒退，crashpad 初始化 CHECK 直接 `IMMEDIATE_CRASH`。
+
+**解法：让运行用户的 `$HOME` 可写**，一行就够：
 
 ```bash
-mv browser/chrome_crashpad_handler browser/chrome_crashpad_handler.disabled
+chown -R <运行用户> /opt/cinlan-browser   # HOME 指向的目录
 ```
 
-改名后 Chrome 少个崩溃收集器，功能无损；想恢复改回来即可。
+**两个反模式（亲测都会死得更惨）**：
+
+- `mv chrome_crashpad_handler` 改名 → `posix_spawn` FATAL，handler 文件必须存在；
+- 拿脚本顶替 handler → 握手 ECONNRESET，照样 SIGTRAP。
+
+`--no-crashpad`/`--disable-crash-reporter` 在此构建里拦不住 handler 拉起，别费事。
 
 ### sandbox 默认关闭
 
