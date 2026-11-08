@@ -84,6 +84,9 @@ export function buildArgs(profile, runtime) {
     // 关掉气泡，配合 launcher 的优雅关闭与退出标记归零。
     '--hide-crash-restore-bubble',
     '--disable-session-crashed-bubble',
+    // Linux：服务器内核常关 userns，Chrome sandbox 拉不起来直接死。
+    // 指纹伪装在内核补丁层做，关 OS sandbox 不影响指纹面。
+    ...(process.platform === 'win32' ? [] : ['--no-sandbox', '--disable-setuid-sandbox']),
   ];
 
   if (profile.platformVersion) {

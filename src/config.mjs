@@ -15,8 +15,10 @@ export const ROOT = resolve(SRC_DIR, '..');
 /** 指纹 Chromium 二进制所在目录。 */
 export const BROWSER_DIR = join(ROOT, 'browser');
 
-/** Chromium 主程序。 */
-export const CHROME_EXE = join(BROWSER_DIR, 'chrome.exe');
+/** Chromium 主程序。
+ * Windows 是 chrome.exe，Linux 构建叫 chrome；CB_CHROME 可显式覆盖到任意路径。 */
+export const CHROME_EXE = process.env.CB_CHROME
+  || join(BROWSER_DIR, process.platform === 'win32' ? 'chrome.exe' : 'chrome');
 
 /** 每个 profile 的 user-data-dir 根目录。 */
 export const PROFILES_DIR = join(ROOT, 'profiles');

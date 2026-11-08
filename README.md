@@ -5,12 +5,13 @@
 
 内核是 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium)（BSD-3），
 本仓库是它的调用层。**没有管理界面**——所有操作走 `/api/*` 或 MCP，由 AI agent 调用。
+`src/` 全平台通用，Windows / Linux 差异只在二进制、依赖和启动方式。
 
 ---
 
 ## 快速开始
 
-### 先补齐二进制（不在 git 仓库里）
+### Windows
 
 `browser/` 和 `runtime/` 是本机运行所需的二进制，体积太大没入库。拿到代码后：
 
@@ -21,11 +22,7 @@ runtime/node.exe 从 https://nodejs.org/ 拿 Windows 版 node.exe 拷进来（>=
                  有全局 Node 时 启动.cmd 会回退到 PATH 里的 node）
 ```
 
-### 启动
-
 双击 `启动.cmd`，API 服务就起来了（默认 `http://127.0.0.1:9410`）。
-
-### 命令行
 
 ```bash
 启动.cmd                              HTTP API（9410）
@@ -33,6 +30,74 @@ runtime/node.exe 从 https://nodejs.org/ 拿 Windows 版 node.exe 拷进来（>=
 启动.cmd --port 9500                  换端口
 runtime\node.exe src\main.mjs --mcp   以 MCP stdio 服务运行
 ```
+
+### Linux
+
+1. **Node >= 20**：系统源自带的即可；没有就从 nodejs.org 解一份到 `runtime/node`
+   （`启动.sh` 优先用它，跟 Windows 的 `runtime/node.exe` 同构）。
+2. **指纹 Chromium**：下载 Linux 构建解压进 `browser/`，保证 `browser/chrome` 有执行权限：
+
+   ```bash
+   cd browser
+   curl -LO 'https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz'
+   tar xf ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz
+   ln -sfn ungoogled-chromium-150.0.7871.186-1-x86_64_linux/chrome chrome
+   ./chrome --version   # 应输出 Chromium 150.x
+   ```
+
+   二进制不在 `browser/chrome` 时用 `CB_CHROME=/真实/路径/chrome` 指过去。
+
+3. **系统库**（无头也需要 nss 等）：
+
+   ```bash
+   # Debian/Ubuntu
+   apt install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+     libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libgbm1 libasound2 \
+     libpango-1.0-0 libxkbcommon0 libxss1 xvfb xauth
+
+   # RHEL 系（OpenCloudOS / Alibaba / Rocky）
+   dnf install -y nss atk at-spi2-atk cups-libs libdrm libXcomposite \
+     libXdamage libXrandr libXfixes mesa-libgbm alsa-lib pango libxkbcommon \
+     libXScrnSaver xorg-x11-server-Xvfb xorg-x11-xauth
+   ```
+
+   `xvfb/xauth` 只有要开**有头**窗口才需要；纯无头可以不装。
+
+4. **启动**：
+
+   ```bash
+   chmod +x 启动.sh
+   ./启动.sh                 # HTTP API（9410），有 xvfb 自动裹虚拟显示
+   ./启动.sh --roxy          # 同时开 Roxy 兼容层（9411）
+   ./启动.sh --port 9500     # 换端口
+   node src/main.mjs --mcp   # 以 MCP stdio 服务运行
+   ```
+
+   `启动.sh` 检测到有 `xvfb-run` 就自动裹一层——有头窗口直接能开；
+   没有时照常启动，只是建窗口必须传 `"headless": true`。
+
+5. **systemd 常驻（可选）**：
+
+   ```ini
+   [Unit]
+   Description=Cinlan Browser fingerprint API
+   After=network.target
+
+   [Service]
+   Type=simple
+   User=workbuddy
+   Group=workbuddy
+   WorkingDirectory=/opt/cinlan-browser
+   Environment=HOME=/opt/cinlan-browser
+   ExecStart=/usr/bin/xvfb-run -a /usr/bin/node /opt/cinlan-browser/src/main.mjs
+   Restart=always
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   只跑无头就去掉 `xvfb-run -a`。
 
 ---
 
@@ -52,6 +117,9 @@ runtime\node.exe src\main.mjs --mcp   以 MCP stdio 服务运行
   }
 }
 ```
+
+Linux 下换成系统 node 与对应路径：`"command": "node"`，
+`"args": ["/opt/cinlan-browser/src/main.mjs", "--mcp"]`。
 
 提供的工具：
 
@@ -192,8 +260,9 @@ Chromium 的 `--proxy-server` 不接受 userinfo（凭据会被丢掉，页面�
 
 ```
 cinlan-browser/
-  browser/         指纹 Chromium 二进制（434M，不入 git，见快速开始）
-  runtime/         便携 node.exe，目标机器不需要装 Node（不入 git）
+  browser/         指纹 Chromium 二进制（不入 git）：Windows 放 chrome.exe，
+                   Linux 放 chrome（CB_CHROME 可覆盖路径）
+  runtime/         便携 node：Windows 是 node.exe，Linux 是 node（都不入 git）
   src/
     main.mjs       入口
     config.mjs     路径与常量
@@ -208,8 +277,48 @@ cinlan-browser/
     roxy.mjs       Roxy 兼容层
   profiles/        每个窗口的 user-data-dir（本机数据，不入 git）
   data/            profiles.json 台账、roxy.json 元数据（本机数据，不入 git）
-  启动.cmd
+  启动.cmd         Windows 启动器
+  启动.sh          Linux 启动器（有 xvfb-run 自动裹虚拟显示）
 ```
+
+可用环境变量：`CB_PORT`（9410）、`CB_ROXY_PORT`（9411）、`CB_HOST`（127.0.0.1）、
+`CB_CHROME`（浏览器路径）、`CB_CDP_PORT_BASE`（9300）、`CB_DISABLE_SPOOFING`（canvas）。
+
+---
+
+## Linux 特有注意事项
+
+### crashpad 拉起即死（实测踩过）
+
+部分精简内核/无 dbus 环境，`chrome_crashpad_handler` 报 `--database is required`
+然后带崩主进程——窗口永远起不来、调试端口永远不开。解法：
+
+```bash
+mv browser/chrome_crashpad_handler browser/chrome_crashpad_handler.disabled
+```
+
+改名后 Chrome 少个崩溃收集器，功能无损；想恢复改回来即可。
+
+### sandbox 默认关闭
+
+Linux 下启动参数自动追加 `--no-sandbox --disable-setuid-sandbox`（服务器内核常禁
+unprivileged userns，Chrome 自家 sandbox 起不来）。**不影响指纹**——伪装在内核
+补丁层做，与 OS sandbox 无关。代价是没有 OS 沙箱隔离，运行用户别给 root。
+
+### 有头必须有显示
+
+`headless: false` 需要 `$DISPLAY`：桌面环境天然有；服务器上用 xvfb-run
+（`启动.sh` 已内置）或手动起 Xvfb 后 `export DISPLAY=:99`。
+
+### 进程生命周期
+
+Windows 走 `tasklist/taskkill`，Linux 走 `kill(pid,0)` 与 `kill(-pid)` 杀进程组。
+语义一致：先 CDP 优雅关，2 秒不退再强杀整棵树，退出标记照样归零。
+
+### 跨机迁移数据
+
+`profiles/`（窗口数据）与 `data/profiles.json`（台账+指纹种子）**两个一起拷**。
+只拷 profiles 没有种子表 = 每个窗口都换新指纹。拷完 `chown -R <运行用户> profiles data`。
 
 ---
 

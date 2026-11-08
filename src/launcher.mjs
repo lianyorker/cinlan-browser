@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 
-import { CHROME_EXE, CDP_PORT_BASE, PROFILES_DIR, START_TIMEOUT_MS, STOP_GRACE_MS } from './config.mjs';
+import { BROWSER_DIR, CHROME_EXE, CDP_PORT_BASE, PROFILES_DIR, START_TIMEOUT_MS, STOP_GRACE_MS } from './config.mjs';
 import { closeViaCdp, waitForCdp } from './cdp.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,6 +24,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export async function isAlive(pid) {
   if (!pid) return false;
+  // POSIX：kill(pid,0) 不死即真——进程在返回 true，不存在抛 ESRCH。
+  // ESPEEK/EPERM 之类也视作活着，免得误杀别人的进程。
+  if (process.platform !== 'win32') {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  }
   return new Promise((resolve) => {
     execFile('tasklist', ['/FI', `PID eq ${pid}`, '/NH'], (err, stdout) => {
       if (err) return resolve(false);
@@ -122,7 +127,8 @@ export async function launch({ id, args, port }) {
   const child = spawn(CHROME_EXE, args, {
     detached: true,
     stdio: 'ignore',
-    cwd: CHROME_EXE.replace(/chrome\.exe$/i, ''),
+    cwd: BROWSER_DIR,
+    windowsHide: true,
   });
   child.unref();
 
@@ -180,6 +186,15 @@ export async function shutdown(record) {
  * @returns {Promise<void>}
  */
 function killTree(pid) {
+  if (process.platform !== 'win32') {
+    // detached spawn 让子进程成为新进程组组长，负 pid 一次杀整棵树；
+    // 组不在了就退化为单 pid。
+    try { process.kill(-pid, 'SIGKILL'); }
+    catch {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* 已经死了 */ }
+    }
+    return sleep(300);
+  }
   return new Promise((resolve) => {
     execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => resolve());
   });
