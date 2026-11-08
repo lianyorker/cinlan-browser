@@ -1,0 +1,54 @@
+/**
+ * 全局路径与常量。
+ *
+ * 所有路径都从本文件位置向上推，保证整个目录可以整体拷到任意盘符、
+ * 任意路径下运行——分发包不需要安装，解压即可。
+ */
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SRC_DIR = dirname(fileURLToPath(import.meta.url));
+
+/** 项目根目录（src 的上一层）。 */
+export const ROOT = resolve(SRC_DIR, '..');
+
+/** 指纹 Chromium 二进制所在目录。 */
+export const BROWSER_DIR = join(ROOT, 'browser');
+
+/** Chromium 主程序。 */
+export const CHROME_EXE = join(BROWSER_DIR, 'chrome.exe');
+
+/** 每个 profile 的 user-data-dir 根目录。 */
+export const PROFILES_DIR = join(ROOT, 'profiles');
+
+/** 配置与运行状态（profiles.json 等）。 */
+export const DATA_DIR = join(ROOT, 'data');
+
+/** profile 台账文件。 */
+export const STORE_FILE = join(DATA_DIR, 'profiles.json');
+
+/** 默认监听端口。9400 是旧工具层占用的，这里避开。 */
+export const DEFAULT_PORT = Number(process.env.CB_PORT || 9410);
+
+/** Roxy 兼容层的端口。避开旧工具层的 50500 与旧 Roxy 的 50000。 */
+export const ROXY_PORT = Number(process.env.CB_ROXY_PORT || 9411);
+
+/** 默认只监听本机。 */
+export const DEFAULT_HOST = process.env.CB_HOST || '127.0.0.1';
+
+/**
+ * 默认关闭 canvas 伪装。
+ *
+ * canvas 注入会让 workbuddy.ai 等站的渲染进程崩（Crashpad_NotConnectedToHandler），
+ * 四组对照确认只有 canvas 一项触发。需要完整 canvas 伪装时用环境变量覆盖。
+ */
+export const DEFAULT_SPOOF_OFF = process.env.CB_DISABLE_SPOOFING ?? 'canvas';
+
+/** 调试端口分配区间起点。 */
+export const CDP_PORT_BASE = Number(process.env.CB_CDP_PORT_BASE || 9300);
+
+/** 单次启动等待 CDP 就绪的上限（毫秒）。 */
+export const START_TIMEOUT_MS = Number(process.env.CB_START_TIMEOUT || 30000);
+
+/** 关闭时等待进程自行退出的上限（毫秒）。 */
+export const STOP_GRACE_MS = Number(process.env.CB_STOP_GRACE || 2000);

@@ -1,0 +1,14 @@
+# 本机二进制——超 GitHub 单文件上限，获取方式见 README「先补齐二进制」
+browser/
+runtime/
+
+# 本机运行数据：窗口配置、Cookie、代理凭据——绝不入库
+profiles/*
+data/*
+!profiles/.gitkeep
+!data/.gitkeep
+
+# 杂项
+*.log
+*.zip
+node_modules/

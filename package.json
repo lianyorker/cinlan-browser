@@ -1,0 +1,19 @@
+{
+  "name": "cinlan-browser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "免会员的指纹浏览器调用层：多开窗口、独立指纹、代理、HTTP API 与 MCP，供 AI agent 自动化调用（无管理界面）",
+  "bin": {
+    "cinlan-browser": "src/main.mjs"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "mcp": "node src/main.mjs --mcp",
+    "roxy": "node src/main.mjs --roxy",
+    "check": "node --check src/main.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

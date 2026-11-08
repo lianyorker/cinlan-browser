@@ -1,0 +1,147 @@
+/**
+ * 代理认证中继。
+ *
+ * Chromium 的 --proxy-server 不接受 userinfo（`socks5://user:pass@host:port`
+ * 里的用户名密码会被丢掉），所以带认证的代理必须在本机垫一层无鉴权中继：
+ * 浏览器连本地，本地替它向上游完成认证，之后双向转发。
+ */
+import net from 'node:net';
+
+/**
+ * 解析代理 URL。
+ * @param {string} proxyUrl 形如 socks5://user:pass@host:port 或 http://host:port
+ * @returns {{protocol:string, host:string, port:number, username:string, password:string, hasAuth:boolean}}
+ */
+export function parseProxy(proxyUrl) {
+  const u = new URL(proxyUrl);
+  const protocol = u.protocol.replace(':', '').toLowerCase();
+  if (!['socks5', 'socks5h', 'http', 'https'].includes(protocol)) {
+    throw new Error(`不支持的代理协议: ${protocol}`);
+  }
+  const port = Number(u.port) || (protocol === 'https' ? 443 : protocol.startsWith('socks') ? 1080 : 8080);
+  return {
+    protocol,
+    host: u.hostname,
+    port,
+    username: decodeURIComponent(u.username || ''),
+    password: decodeURIComponent(u.password || ''),
+    hasAuth: Boolean(u.username),
+  };
+}
+
+/**
+ * 判断是否需要中继（只有带认证的才需要）。
+ * @param {string|null} proxyUrl
+ * @returns {boolean}
+ */
+export function needsRelay(proxyUrl) {
+  if (!proxyUrl) return false;
+  try {
+    return parseProxy(proxyUrl).hasAuth;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 起一个本地无鉴权中继。
+ *
+ * @param {string} proxyUrl 上游代理（含凭据）
+ * @returns {Promise<{url:string, close:()=>void}>} url 是给 Chromium 用的本地地址
+ */
+export async function startRelay(proxyUrl) {
+  const up = parseProxy(proxyUrl);
+  const isSocks = up.protocol.startsWith('socks');
+
+  const server = net.createServer((client) => {
+    client.on('error', () => client.destroy());
+    if (isSocks) handleSocks(client, up);
+    else handleHttp(client, up);
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const { port } = server.address();
+  const scheme = isSocks ? 'socks5' : 'http';
+  return {
+    url: `${scheme}://127.0.0.1:${port}`,
+    close: () => {
+      try { server.close(); } catch { /* 已经关了 */ }
+    },
+  };
+}
+
+/**
+ * SOCKS5 中继：对客户端免认证，对上游用用户名密码认证。
+ * @param {net.Socket} client 浏览器连进来的套接字
+ * @param {object} up 上游代理信息
+ */
+function handleSocks(client, up) {
+  client.once('data', (greeting) => {
+    // 客户端问候：05 NMETHODS METHODS...
+    if (greeting[0] !== 0x05) return client.destroy();
+    client.write(Buffer.from([0x05, 0x00])); // 本机不需要认证
+
+    client.once('data', (request) => {
+      if (request[0] !== 0x05) return client.destroy();
+      const upstream = net.connect(up.port, up.host, () => {
+        upstream.on('error', () => { client.destroy(); upstream.destroy(); });
+
+        // 只提供「用户名密码」一种认证方式
+        upstream.write(Buffer.from([0x05, 0x01, 0x02]));
+        upstream.once('data', (method) => {
+          if (method[1] !== 0x02) return client.destroy();
+          const user = Buffer.from(up.username);
+          const pass = Buffer.from(up.password);
+          upstream.write(Buffer.concat([
+            Buffer.from([0x01, user.length]), user,
+            Buffer.from([pass.length]), pass,
+          ]));
+          upstream.once('data', (authResult) => {
+            if (authResult[1] !== 0x00) return client.destroy();
+            // 原样转发客户端的 CONNECT 请求，由上游负责解析目标
+            upstream.write(request);
+            upstream.once('data', (reply) => {
+              client.write(reply);
+              upstream.pipe(client);
+              client.pipe(upstream);
+            });
+          });
+        });
+      });
+    });
+  });
+}
+
+/**
+ * HTTP 代理中继：替客户端补上 Proxy-Authorization。
+ * @param {net.Socket} client 浏览器连进来的套接字
+ * @param {object} up 上游代理信息
+ */
+function handleHttp(client, up) {
+  client.once('data', (data) => {
+    const head = data.toString('latin1');
+    const match = /^CONNECT\s+(\S+)\s+HTTP\/1\.[01]/i.exec(head);
+    if (!match) return client.destroy();
+    const target = match[1];
+
+    const upstream = net.connect(up.port, up.host, () => {
+      upstream.on('error', () => { client.destroy(); upstream.destroy(); });
+      const auth = Buffer.from(`${up.username}:${up.password}`).toString('base64');
+      upstream.write(
+        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n` +
+        `Proxy-Authorization: Basic ${auth}\r\n\r\n`,
+      );
+      upstream.once('data', (reply) => {
+        const statusLine = reply.toString('latin1').split('\r\n')[0];
+        if (!/\s200\s/.test(statusLine)) return client.destroy();
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        upstream.pipe(client);
+        client.pipe(upstream);
+      });
+    });
+  });
+}

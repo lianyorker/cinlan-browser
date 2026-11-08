@@ -1,0 +1,137 @@
+/**
+ * 把 profile 配置翻译成 Chromium 启动参数。
+ *
+ * 只负责「命令行能表达的部分」；时区、地理位置、语言覆盖这些
+ * 命令行表达不了的，由 cdp.mjs 在浏览器起来后注入。
+ */
+
+/** 允许伪造的操作系统。 */
+export const PLATFORMS = ['windows', 'linux', 'macos'];
+
+/**
+ * 校验并补全一个 profile 的指纹配置。
+ *
+ * 种子一旦定下就不该变——同一个账号每次启动都是新设备，比不伪装更容易被识别。
+ * @param {object} input 用户传入的配置
+ * @param {object} [existing] 已存在的档（复用时沿用其 seed）
+ * @returns {object} 归一化后的配置
+ */
+export function normalizeProfile(input, existing) {
+  const seed = Number(input.seed ?? existing?.seed ?? randomSeed());
+  if (!Number.isInteger(seed) || seed <= 0) {
+    throw new Error('seed 必须是正整数');
+  }
+  const platform = String(input.platform ?? existing?.platform ?? 'windows');
+  if (!PLATFORMS.includes(platform)) {
+    throw new Error(`platform 只能是 ${PLATFORMS.join(' / ')}`);
+  }
+
+  const size = input.windowSize ?? existing?.windowSize ?? { width: 1280, height: 800 };
+  const width = Number(size.width) || 1280;
+  const height = Number(size.height) || 800;
+
+  return {
+    seed,
+    platform,
+    platformVersion: input.platformVersion ?? existing?.platformVersion ?? null,
+    lang: input.lang ?? existing?.lang ?? null,
+    timezone: input.timezone ?? existing?.timezone ?? null,
+    locale: input.locale ?? existing?.locale ?? null,
+    geolocation: input.geolocation ?? existing?.geolocation ?? null,
+    geolocationPermission:
+      input.geolocationPermission ?? existing?.geolocationPermission ?? 'allow',
+    spoofOff: input.spoofOff ?? existing?.spoofOff ?? null,
+    windowSize: { width, height },
+    muted: input.muted ?? existing?.muted ?? false,
+    blockImages: input.blockImages ?? existing?.blockImages ?? false,
+    blockVideos: input.blockVideos ?? existing?.blockVideos ?? false,
+    headless: input.headless ?? existing?.headless ?? false,
+    proxy: input.proxy ?? existing?.proxy ?? null,
+    startUrls: input.startUrls ?? existing?.startUrls ?? [],
+    extraArgs: input.extraArgs ?? existing?.extraArgs ?? [],
+    note: input.note ?? existing?.note ?? '',
+  };
+}
+
+/** 生成一个 32 位正整数种子。 */
+export function randomSeed() {
+  return Math.floor(Math.random() * 2147483646) + 1;
+}
+
+/**
+ * 组装 Chromium 命令行参数。
+ *
+ * @param {object} profile 归一化后的配置
+ * @param {object} runtime 运行时上下文
+ * @param {string} runtime.userDataDir profile 数据目录
+ * @param {number} runtime.port 调试端口
+ * @param {string} [runtime.proxyArg] 实际传给 Chromium 的代理地址（可能是本地中继）
+ * @param {string} [runtime.defaultSpoofOff] 未显式指定时关闭哪些伪装
+ * @returns {string[]} 参数数组（不含可执行文件本身）
+ */
+export function buildArgs(profile, runtime) {
+  const args = [
+    `--fingerprint=${profile.seed}`,
+    `--fingerprint-platform=${profile.platform}`,
+    `--user-data-dir=${runtime.userDataDir}`,
+    `--remote-debugging-port=${runtime.port}`,
+    '--remote-allow-origins=*',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    '--disable-sync',
+    // 强杀后 Chromium 会认为上次异常退出并弹「要恢复页面吗」；
+    // 关掉气泡，配合 launcher 的优雅关闭与退出标记归零。
+    '--hide-crash-restore-bubble',
+    '--disable-session-crashed-bubble',
+  ];
+
+  if (profile.platformVersion) {
+    args.push(`--fingerprint-platform-version=${profile.platformVersion}`);
+  }
+
+  // 语言同时影响界面语言与 navigator.language；请求头另用 --accept-lang 对齐
+  if (profile.lang) {
+    args.push(`--lang=${profile.lang}`, `--accept-lang=${profile.lang}`);
+  }
+  if (profile.locale && profile.locale !== profile.lang) {
+    args.push(`--accept-lang=${profile.locale}`);
+  }
+
+  const spoofOff = profile.spoofOff ?? runtime.defaultSpoofOff;
+  if (spoofOff) args.push(`--disable-spoofing=${spoofOff}`);
+
+  if (profile.muted) args.push('--mute-audio');
+
+  if (profile.headless) {
+    args.push('--headless=new');
+  }
+
+  // 窗口尺寸影响 screen 报告值，无头时也必须显式给
+  args.push(`--window-size=${profile.windowSize.width},${profile.windowSize.height}`);
+
+  if (runtime.proxyArg) args.push(`--proxy-server=${runtime.proxyArg}`);
+
+  for (const extra of profile.extraArgs || []) {
+    if (typeof extra === 'string' && extra.trim()) args.push(extra.trim());
+  }
+
+  return args;
+}
+
+/**
+ * 需要 CDP 注入的覆盖项。
+ *
+ * 命令行给不了时区与地理位置（实测 --fingerprint-timezone 是无效参数，
+ * 时区恒等于系统时区），只能靠 Emulation 域在页面脚本执行前覆盖。
+ * @param {object} profile 归一化后的配置
+ * @returns {{timezone:string|null, locale:string|null, geolocation:object|null, permission:string}}
+ */
+export function cdpOverrides(profile) {
+  return {
+    timezone: profile.timezone || null,
+    locale: profile.locale || profile.lang || null,
+    geolocation: profile.geolocation || null,
+    permission: profile.geolocationPermission || 'allow',
+  };
+}
