@@ -279,6 +279,10 @@ cinlan-browser/
   data/            profiles.json 台账、roxy.json 元数据（本机数据，不入 git）
   启动.cmd         Windows 启动器
   启动.sh          Linux 启动器（有 xvfb-run 自动裹虚拟显示）
+
+bin-backup/        上游原版二进制离线备份（不进 git，防官方下架）
+                   fp.tar.xz          Linux 原版包（tar 解到根目录用）
+                   fp-windows-x64-*.zip  Windows 原版包（解到根目录用）
 ```
 
 可用环境变量：`CB_PORT`（9410）、`CB_ROXY_PORT`（9411）、`CB_HOST`（127.0.0.1）、
