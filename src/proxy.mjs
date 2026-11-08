@@ -145,3 +145,30 @@ function handleHttp(client, up) {
     });
   });
 }
+
+/**
+ * TCP 探活：只验「代理端口连不连得上」。
+ *
+ * 不验认证与转发——SOCKS 握手 / CONNECT 成败要真发请求才知道，
+ * 留给中继阶段；这里只为「死了就别浪费一次 launch」。
+ * @param {string|null} proxyUrl
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>}
+ */
+export function probeProxy(proxyUrl, timeoutMs = 5000) {
+  if (!proxyUrl) return Promise.resolve(true);
+  let up;
+  try {
+    up = parseProxy(proxyUrl);
+  } catch {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    const sock = net.connect(up.port, up.host);
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+  });
+}

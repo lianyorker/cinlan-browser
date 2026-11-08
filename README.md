@@ -156,7 +156,8 @@ POST   /api/profiles/:id/start        启动
 POST   /api/profiles/:id/stop         关闭
 POST   /api/profiles/:id/restart      重启
 POST   /api/profiles/:id/newseed      换指纹
-POST   /api/profiles/start            {"ids":["p1","p2"]} 批量启动
+POST   /api/profiles/:id/clone        克隆（复制档+新种子，源档须先关窗）
+POST   /api/profiles/start            {"ids":["p1","p2"],"delay":2000} 批量启动（delay=逐个间隔毫秒）
 POST   /api/profiles/stop             {"ids":["p1","p2"]} 批量关闭
 ```
 
@@ -253,6 +254,10 @@ set CB_DISABLE_SPOOFING=
 Chromium 的 `--proxy-server` 不接受 userinfo（凭据会被丢掉，页面报
 `ERR_SOCKS_CONNECTION_FAILED`），所以带认证的代理会在本机垫一层无鉴权中继：
 浏览器连本地，中继替它向上游完成认证，之后双向转发。对调用方透明。
+
+启动前会先做 TCP 探活：代理端口连不上直接报 `代理不可达`，不浪费一次 launch。
+WebRTC 的 STUN/UDP 天然绕开 `--proxy-server`——已默认追加
+`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 防真实出口 IP 泄露。
 
 ---
 

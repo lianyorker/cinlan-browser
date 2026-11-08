@@ -108,7 +108,8 @@ export async function startServer(options = {}) {
       // ---- 批量操作（必须排在 /api/profiles/:id 之前）----
       if (path === '/api/profiles/start' && req.method === 'POST') {
         const body = await readBody(req);
-        return ok(res, await api.startMany(body.ids || [], body.overrides || {}));
+        // delay: 逐个起窗之间的间隔毫秒数，弱服务器防挤死
+        return ok(res, await api.startMany(body.ids || [], body.overrides || {}, { delay: body.delay }));
       }
       if (path === '/api/profiles/stop' && req.method === 'POST') {
         const body = await readBody(req);
@@ -130,7 +131,7 @@ export async function startServer(options = {}) {
       }
 
       // ---- 启动 / 关闭 / 重启 / 换指纹 ----
-      const action = /^\/api\/profiles\/([^/]+)\/(start|stop|restart|newseed)$/.exec(path);
+      const action = /^\/api\/profiles\/([^/]+)\/(start|stop|restart|newseed|clone)$/.exec(path);
       if (action && req.method === 'POST') {
         const id = decodeURIComponent(action[1]);
         const body = await readBody(req);
@@ -142,6 +143,9 @@ export async function startServer(options = {}) {
         }
         if (action[2] === 'newseed') {
           return ok(res, await api.updateProfile(id, { seed: api.newSeed() }));
+        }
+        if (action[2] === 'clone') {
+          return ok(res, await api.cloneProfile(id, body));
         }
       }
 

@@ -3,13 +3,13 @@
  *
  * HTTP 路由在 server.mjs，这里只处理「做什么」，不碰请求对象。
  */
-import { existsSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, rmSync } from 'node:fs';
 
 import { DEFAULT_SPOOF_OFF, PROFILES_DIR } from './config.mjs';
 import { attachOverrides, openUrls } from './cdp.mjs';
 import { buildArgs, cdpOverrides, normalizeProfile, randomSeed } from './fingerprint.mjs';
 import { findFreePort, isAlive, launch, shutdown, userDataDirOf } from './launcher.mjs';
-import { needsRelay, startRelay } from './proxy.mjs';
+import { needsRelay, parseProxy, probeProxy, startRelay } from './proxy.mjs';
 import { loadStore, saveStore } from './store.mjs';
 
 /** 每个 profile 的代理中继，只在内存里——进程退出就没了，下次启动重建。 */
@@ -145,6 +145,46 @@ export async function deleteProfile(id, keepData = false) {
 }
 
 /**
+ * 克隆 profile：复制配置与数据目录，换新种子派生第二个身份。
+ *
+ * 源档必须先关窗——活着的 user-data-dir 边写边拷会得到损坏副本。
+ * @param {string} id 源 profile id
+ * @param {object} [input] {name}
+ * @returns {Promise<object>} 新 profile
+ */
+export async function cloneProfile(id, input = {}) {
+  const store = loadStore();
+  const src = store.profiles[id];
+  if (!src) throw new Error(`没有这个 profile: ${id}`);
+  if (await isAlive(src.pid)) throw new Error('源 profile 还开着——先关窗再克隆');
+
+  const cloneId = newId();
+  const config = normalizeProfile({ ...src, seed: randomSeed() });
+  const now = new Date().toISOString();
+  const record = {
+    id: cloneId,
+    name: input.name || `${src.name || id} 副本`,
+    createdAt: now,
+    updatedAt: now,
+    ...config,
+    pid: null,
+    port: null,
+    cdpUrl: null,
+    startedAt: null,
+  };
+  store.profiles[cloneId] = record;
+  saveStore(store);
+
+  const srcDir = userDataDirOf(id);
+  if (existsSync(srcDir)) {
+    try {
+      cpSync(srcDir, userDataDirOf(cloneId), { recursive: true });
+    } catch { /* 拷不全也能用，首次启动会自愈 */ }
+  }
+  return record;
+}
+
+/**
  * 判断两个配置在「是否需要重启」的维度上是否一致。
  * @param {object} a 台账里的旧配置
  * @param {object} b 新配置
@@ -186,6 +226,15 @@ export async function startProfile(id, overrides = {}) {
     .filter((r) => r.id !== id && r.port)
     .map((r) => r.port);
   const port = await findFreePort(usedPorts);
+
+  // 起窗前 TCP 探活——上游死了就别浪费一次 launch 的等待
+  if (config.proxy) {
+    let up;
+    try { up = parseProxy(config.proxy); } catch { throw new Error('代理地址不是合法 URL'); }
+    if (!(await probeProxy(config.proxy))) {
+      throw new Error(`代理不可达: ${up.protocol}://${up.host}:${up.port}`);
+    }
+  }
 
   let proxyArg = config.proxy;
   if (needsRelay(config.proxy)) {
@@ -281,15 +330,19 @@ export async function stopProfile(id) {
  * @param {object} [overrides]
  * @returns {Promise<object[]>}
  */
-export async function startMany(ids, overrides = {}) {
+export async function startMany(ids, overrides = {}, { delay = 0 } = {}) {
   const out = [];
-  for (const id of ids) {
+  const gap = Number(delay) || 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
     try {
       const record = await startProfile(id, overrides);
       out.push({ id, ok: true, pid: record.pid, port: record.port });
     } catch (err) {
       out.push({ id, ok: false, error: err.message });
     }
+    // 起完一个停一拍——弱服务器上同时拉起一堆 Chromium 会互相挤死
+    if (gap && i < ids.length - 1) await sleep(gap);
   }
   return out;
 }
