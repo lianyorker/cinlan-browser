@@ -207,6 +207,10 @@ POST /browser/clear_server_cache
 `/browser/create` 返回 32 位十六进制 `dirId`，`/browser/open` 返回 `ws` / `http` / `pid`，
 和 Roxy 一致。默认接受任意 `token` 头，传 `--token <值>` 可以强制校验。
 
+`fingerInfo` 扩展字段（本项目增强，真实 Roxy 不识别）：
+`{timezone, language, locale, geolocation}` —— `/browser/create` 或 `/browser/mdf`
+带上后，该档每次 open 都会做对应 CDP 注入，实现「代理 region ↔ 指纹地域」自动对齐。
+
 ---
 
 ## 指纹能力

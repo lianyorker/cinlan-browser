@@ -153,6 +153,12 @@ async function openProfile(meta, dirId, body) {
     platform: toPlatform(metaRow.os),
     headless: Boolean(body.headless),
   };
+  // fingerInfo 扩展字段（本项目增强，真实 Roxy 没有）→ CDP 注入项
+  const fi = metaRow.fingerInfo || {};
+  if (fi.timezone) patch.timezone = fi.timezone;
+  if (fi.language) patch.lang = fi.language;
+  if (fi.locale) patch.locale = fi.locale;
+  if (fi.geolocation) patch.geolocation = fi.geolocation;
   if (body.url) patch.startUrls = [String(body.url)];
   if (Array.isArray(body.args)) {
     patch.extraArgs = body.args.filter((a) => typeof a === 'string');
