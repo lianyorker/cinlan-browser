@@ -160,6 +160,7 @@ export function cdpOverrides(profile) {
             height: profile.windowSize.height + 40 }
         : null),
     voices: _voicesFor(profile.lang),
+    seed: profile.seed || null,
   };
 }
 

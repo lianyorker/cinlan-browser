@@ -400,18 +400,27 @@ function _spoofScript(o) {
 }`);
   }
   parts.push(`{
+// 种子化设备面：同一档内稳定（像真机），档与档之间全换——
+// 不然所有窗共享同一 SwiftShader renderer/28 核/随机设备 ID，
+// 批量注册在风控眼里就是同一台设备反复开号。
+let _st=${(o.seed >>> 0) || 1};
+const _nx=()=>{_st=(_st+0x6D2B79F5)|0;
+  let t=Math.imul(_st^(_st>>>15),1|_st);
+  t=(t+Math.imul(t^(t>>>7),61|t))^t;
+  return((t^(t>>>14))>>>0)/4294967296;};
+const _pk=(a)=>a[Math.floor(_nx()*a.length)];
+const _hx=(n)=>{let s='';while(s.length<n)
+  s+=Math.floor(_nx()*0xffffffff).toString(16).padStart(8,'0');
+  return s.slice(0,n);};
 try {
-  const _r=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)))
-    .map(b=>b.toString(16).padStart(2,'0')).join('');
   const _mk=(kind,id,gid)=>({deviceId:id,groupId:gid,kind,label:'',
     toJSON(){return{deviceId:this.deviceId,groupId:this.groupId,
                     kind:this.kind,label:this.label};}});
-  const _g1=_r(),_g2=_r(),_g3=_r();
-  const _devs=[_mk('audioinput','default',_g1),
-    _mk('audioinput','communications',_g1),
-    _mk('audiooutput','default',_g2),
-    _mk('audiooutput','communications',_g2),
-    _mk('videoinput',_r(),_g3)];
+  const _devs=[_mk('audioinput','default',_hx(64)),
+    _mk('audioinput','communications',_hx(64)),
+    _mk('audiooutput','default',_hx(64)),
+    _mk('audiooutput','communications',_hx(64)),
+    _mk('videoinput',_hx(64),_hx(64))];
   const _enum=()=>Promise.resolve(_devs.slice());
   if (navigator.mediaDevices && window.MediaDevices &&
       MediaDevices.prototype.enumerateDevices) {
@@ -423,6 +432,33 @@ try {
         {get:()=>({enumerateDevices:_enum})});
     } catch(e){}
   }
+} catch(e){}
+try {
+  // 桌面 GPU 池（真实 Chrome ANGLE D3D11 报告串），按 seed 每窗换一个
+  const _vr=_pk([
+    ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (NVIDIA)','ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F91) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (NVIDIA)','ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (AMD)','ANGLE (AMD, AMD Radeon RX 580 (0x000067DF) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (AMD)','ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+  ]);
+  for (const _C of [window.WebGLRenderingContext,
+                    window.WebGL2RenderingContext]) {
+    if (!_C || !_C.prototype || !_C.prototype.getParameter) continue;
+    const _gp=_C.prototype.getParameter;
+    _C.prototype.getParameter=function(p){
+      if(p===0x9245) return _vr[0];   // UNMASKED_VENDOR_WEBGL
+      if(p===0x9246) return _vr[1];   // UNMASKED_RENDERER_WEBGL
+      return _gp.call(this,p);
+    };
+  }
+} catch(e){}
+try {
+  const _cores=_pk([4,6,8,8,8,12,16]);
+  const _mem=_pk([4,8,8,8,16]);
+  Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>_cores});
+  Object.defineProperty(navigator,'deviceMemory',{get:()=>_mem});
 } catch(e){}
 }`);
   if (Array.isArray(o.voices) && o.voices.length) {
