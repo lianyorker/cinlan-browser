@@ -237,7 +237,9 @@ export async function attachOverrides(port, overrides) {
           await applyToSession(send, sessionId, overrides);
           applied += 1;
         } catch {
-          // 注入失败不该把页面卡死，放行即可
+          // 冷启动时 apply 可能 send 超时——失败不能永久标记，
+          // 删掉让轮询路径还有机会补注；页面该放行还是放行。
+          injected.delete(targetInfo.targetId);
         }
       }
     } finally {
@@ -297,7 +299,9 @@ export async function attachOverrides(port, overrides) {
         await applyToSession(send, sessionId, overrides);
         applied += 1;
       } catch {
-        // 该页可能已经关闭，或者 auto-attach 抢先接管了
+        // 该页可能已经关闭，或者 auto-attach 抢先接管了——同样
+        // 不能留标记，不然这帧就再也补不上注入了。
+        injected.delete(t.targetId);
       }
     }
     if (pages.length) break;
