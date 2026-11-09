@@ -526,18 +526,32 @@ async function applyToSession(send, sessionId, overrides) {
         { source: src }, sessionId);
     }
   } catch { /* 注入失败不挡页面 */ }
+  // Emulation 覆盖各自隔离+就地重试一次：一条挂了（实测时区间歇
+  // 超时）不拖死整链，瞬时忙 300ms 后自愈，比整链重试快得多。
+  const _emul = async (method, params) => {
+    for (let i = 0; i < 2; i++) {
+      try {
+        await send(method, params, sessionId);
+        return;
+      } catch {
+        if (i === 0) await sleep(300);
+      }
+    }
+  };
   if (overrides.timezone) {
-    await send('Emulation.setTimezoneOverride', { timezoneId: overrides.timezone }, sessionId);
+    await _emul('Emulation.setTimezoneOverride',
+      { timezoneId: overrides.timezone });
   }
   if (overrides.locale) {
-    await send('Emulation.setLocaleOverride', { locale: overrides.locale }, sessionId);
+    await _emul('Emulation.setLocaleOverride',
+      { locale: overrides.locale });
   }
   if (overrides.geolocation) {
-    await send('Emulation.setGeolocationOverride', {
+    await _emul('Emulation.setGeolocationOverride', {
       latitude: overrides.geolocation.latitude,
       longitude: overrides.geolocation.longitude,
       accuracy: overrides.geolocation.accuracy ?? 100,
-    }, sessionId);
+    });
   }
   // 地理位置的权限提示：问/允许/禁止
   const permission = overrides.permission || 'allow';
