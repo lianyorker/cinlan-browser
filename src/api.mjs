@@ -264,7 +264,8 @@ export async function startProfile(id, overrides = {}) {
   let injector = null;
   let injectError = null;
   let injectApplied = 0;
-  if (inject.timezone || inject.locale || inject.geolocation) {
+  if (inject.timezone || inject.locale || inject.geolocation ||
+      inject.screenSize) {
     try {
       injector = await attachOverrides(port, inject);
       injectApplied = injector.applied;

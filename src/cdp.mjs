@@ -111,6 +111,77 @@ export async function closeViaCdp(port, timeoutMs = 2000) {
 }
 
 /**
+ * 在已启动浏览器的第一个 page 里执行一段表达式，返回其值。
+ * 用于指纹自检：读回 navigator/Intl/screen 等实际生效值与预期比对。
+ * @param {number} port 调试端口
+ * @param {string} expression JS 表达式（可返回 Promise，会 await）
+ * @param {number} [timeoutMs] 单条 CDP 命令超时
+ * @returns {Promise<*>} 表达式求值结果
+ */
+export async function evaluateInPage(port, expression, timeoutMs = 8000,
+                                     { reload = false } = {}) {
+  const wsUrl = await browserWsUrl(port);
+  if (!wsUrl) throw new Error('浏览器没有开放 CDP 端点');
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error('连不上 CDP'));
+    setTimeout(() => reject(new Error('连 CDP 超时')), 3000);
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  ws.onmessage = (event) => {
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    if (!msg.id || !pending.has(msg.id)) return;
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) reject(new Error(msg.error.message));
+    else resolve(msg.result);
+  };
+  const send = (method, params = {}, sessionId) => {
+    const id = nextId++;
+    const msg = { id, method, params };
+    if (sessionId) msg.sessionId = sessionId;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify(msg));
+      setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error(`${method} 超时`));
+        }
+      }, timeoutMs);
+    });
+  };
+
+  try {
+    const { targetInfos } = await send('Target.getTargets');
+    const page = targetInfos.find((t) => t.type === 'page');
+    if (!page) throw new Error('没有可用页面');
+    const { sessionId } = await send('Target.attachToTarget', {
+      targetId: page.targetId, flatten: true });
+    if (reload) {
+      // 预注入脚本只对注入后新建的文档生效——启动时的 about:blank
+      // 是注入前的老文档，读不到伪装。导航一次逼出新文档再探。
+      await send('Page.enable', {}, sessionId).catch(() => {});
+      await send('Page.navigate', { url: 'about:blank' }, sessionId)
+        .catch(() => {});
+      await sleep(700);
+    }
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression, returnByValue: true, awaitPromise: true }, sessionId);
+    if (exceptionDetails) {
+      throw new Error(`探针执行异常: ${exceptionDetails.text}`);
+    }
+    return result?.value;
+  } finally {
+    try { ws.close(); } catch { /* 已经断了 */ }
+  }
+}
+
+/**
  * 给一个已启动的浏览器装上覆盖注入。
  *
  * 用 Target.setAutoAttach + waitForDebuggerOnStart，让新页面在脚本执行前
@@ -304,6 +375,65 @@ export async function openUrls(port, urls) {
  * @param {string} sessionId 页面会话
  * @param {object} overrides 覆盖项
  */
+/**
+ * 生成页面预注入脚本：screen 尺寸伪装 + 桌面媒体设备 + 语音表。
+ *
+ * screen.* 报窗口尺寸（windowSize）：内核伪装不盖 screen，xvfb 虚拟屏
+ * （800x600）会泄真实值，还会造出「窗口比屏大」的几何矛盾。
+ * 媒体设备/语音：服务器无声卡无 SAPI，裸奔空数组是 bot tell。
+ */
+function _spoofScript(o) {
+  const parts = [];
+  if (o.screenSize && o.screenSize.width && o.screenSize.height) {
+    parts.push(`{
+  const _w=${Number(o.screenSize.width) || 1280}, _h=${Number(o.screenSize.height) || 800};
+  const _sd={width:_w,height:_h,availWidth:_w,
+    availHeight:Math.max(_h-40,1),availLeft:0,availTop:0,
+    colorDepth:24,pixelDepth:24};
+  for (const _k in _sd) {
+    try { Object.defineProperty(screen, _k, {get:()=>_sd[_k]}); } catch(e){}
+  }
+}`);
+  }
+  parts.push(`{
+try {
+  const _r=()=>Array.from(crypto.getRandomValues(new Uint8Array(8)))
+    .map(b=>b.toString(16).padStart(2,'0')).join('');
+  const _mk=(kind,id,gid)=>({deviceId:id,groupId:gid,kind,label:'',
+    toJSON(){return{deviceId:this.deviceId,groupId:this.groupId,
+                    kind:this.kind,label:this.label};}});
+  const _g1=_r(),_g2=_r(),_g3=_r();
+  const _devs=[_mk('audioinput','default',_g1),
+    _mk('audioinput','communications',_g1),
+    _mk('audiooutput','default',_g2),
+    _mk('audiooutput','communications',_g2),
+    _mk('videoinput',_r(),_g3)];
+  const _enum=()=>Promise.resolve(_devs.slice());
+  if (navigator.mediaDevices && window.MediaDevices &&
+      MediaDevices.prototype.enumerateDevices) {
+    MediaDevices.prototype.enumerateDevices=_enum;
+  } else {
+    // 这个 build 连 mediaDevices 对象都没有——本身就是 tell，造一个
+    try {
+      Object.defineProperty(navigator, 'mediaDevices',
+        {get:()=>({enumerateDevices:_enum})});
+    } catch(e){}
+  }
+} catch(e){}
+}`);
+  if (Array.isArray(o.voices) && o.voices.length) {
+    parts.push(`{
+try {
+  if (window.speechSynthesis && speechSynthesis.getVoices) {
+    const _v=${JSON.stringify(o.voices)};
+    speechSynthesis.getVoices=()=>_v.slice();
+  }
+} catch(e){}
+}`);
+  }
+  return parts.join('\n');
+}
+
 async function applyToSession(send, sessionId, overrides) {
   // 端口扫描保护：拦页面→loopback 的一切请求（商用指纹浏览器的
   // scan_port_type 默认开）。失败不致命，页面照常跑。
@@ -311,6 +441,15 @@ async function applyToSession(send, sessionId, overrides) {
     await send('Network.enable', {}, sessionId);
     await send('Network.setBlockedURLs', { urls: _LOCAL_BLOCKS }, sessionId);
   } catch { /* 个别 target 不支持就当没开 */ }
+  // 屏/设备/语音伪装：走预注入脚本，页面任何脚本运行前就生效
+  try {
+    const src = _spoofScript(overrides);
+    if (src.trim()) {
+      await send('Page.enable', {}, sessionId);
+      await send('Page.addScriptToEvaluateOnNewDocument',
+        { source: src }, sessionId);
+    }
+  } catch { /* 注入失败不挡页面 */ }
   if (overrides.timezone) {
     await send('Emulation.setTimezoneOverride', { timezoneId: overrides.timezone }, sessionId);
   }

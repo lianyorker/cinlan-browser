@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 import { DATA_DIR, ROXY_PORT } from './config.mjs';
 import * as api from './api.mjs';
-import { browserWsUrl } from './cdp.mjs';
+import { browserWsUrl, evaluateInPage } from './cdp.mjs';
 import { loadStore, saveStore } from './store.mjs';
 
 const META_FILE = join(DATA_DIR, 'roxy.json');
@@ -173,9 +173,11 @@ async function openProfile(meta, dirId, body) {
   // spoofOff 透传：需要完整 canvas 伪装的档可用 fingerInfo.spoofOff
   // 显式开启/调整；不设则走全局默认（canvas 关，防 workbuddy.ai 崩）。
   if (fi.spoofOff !== undefined) patch.spoofOff = fi.spoofOff;
-  // 屏幕尺寸按 seed 派生：同 seed 同屏、换 seed 换屏。
-  const ws = _WINDOW_SIZES[seed % _WINDOW_SIZES.length];
-  patch.windowSize = { width: ws[0], height: ws[1] };
+  // 屏按 seed 派生：同 seed 同屏、换 seed 换屏。screen 报完整分辨率，
+  // 窗口=屏高-40（任务栏）——outer=avail 是最大化非全屏的自然几何。
+  const sc = _WINDOW_SIZES[seed % _WINDOW_SIZES.length];
+  patch.screenSize = { width: sc[0], height: sc[1] };
+  patch.windowSize = { width: sc[0], height: sc[1] - 40 };
   if (body.url) patch.startUrls = [String(body.url)];
   if (Array.isArray(body.args)) {
     patch.extraArgs = body.args.filter((a) => typeof a === 'string');
@@ -222,6 +224,73 @@ async function clearLocalCache(dirIds) {
     cleared += 1;
   }
   return cleared;
+}
+
+/**
+ * 指纹一致性自检：探针读回页面实际生效值，跟期望/硬规则逐项对。
+ *
+ * 硬规则（跟 fingerInfo 无关，错了就是露馅）：
+ *   webdriver 必须 false；窗口不能比屏大（几何矛盾）；
+ *   桌面核数 ≥4；语音表非空（Linux 服务器裸奔是 0）。
+ * 期望值（fingerInfo 配了就该对上）：language、timezone。
+ *
+ * @param {object} meta roxy 元数据
+ * @param {string} dirId profile id
+ * @returns {Promise<object>} {dirId, ok, checks, snapshot}
+ */
+async function selfcheck(meta, dirId) {
+  const profile = await api.getProfile(dirId);
+  if (!profile?.port) throw new Error('profile 没在运行，先 /browser/open');
+  const fi = (meta.profiles[dirId] || {}).fingerInfo || {};
+
+  // reload: 预注入脚本只对注入后新文档生效，探启动时的老 about:blank
+  // 会读到没打补丁的值——导航一次逼出新文档再读。
+  const report = await evaluateInPage(profile.port, `(async () => {
+    const r = { url: location.href };
+    r.ua = navigator.userAgent;
+    r.platform = navigator.platform;
+    r.webdriver = navigator.webdriver === true;
+    r.language = navigator.language;
+    r.languages = navigator.languages ? [...navigator.languages] : [];
+    r.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    r.screen = { w: screen.width, h: screen.height,
+                 aw: screen.availWidth, ah: screen.availHeight,
+                 ow: window.outerWidth, oh: window.outerHeight };
+    r.cores = navigator.hardwareConcurrency;
+    r.mem = navigator.deviceMemory;
+    r.plugins = navigator.plugins ? navigator.plugins.length : 0;
+    r.voices = window.speechSynthesis
+      ? speechSynthesis.getVoices().length : -1;
+    try {
+      r.devices = navigator.mediaDevices
+        ? (await navigator.mediaDevices.enumerateDevices()).length : -1;
+    } catch { r.devices = -1; }
+    return r;
+  })()`, 8000, { reload: true });
+
+  const checks = [];
+  const add = (item, expected, actual, pass) =>
+    checks.push({ item, expected, actual, pass });
+  add('webdriver', false, report.webdriver, report.webdriver === false);
+  if (fi.language) {
+    add('language', fi.language, report.language,
+        report.language === fi.language);
+    add('languages[0]', fi.language, report.languages?.[0],
+        report.languages?.[0] === fi.language);
+  }
+  if (fi.timezone) {
+    add('timezone', fi.timezone, report.timezone,
+        report.timezone === fi.timezone);
+  }
+  add('window<=screen', true,
+      `${report.screen.ow}x${report.screen.oh} on ${report.screen.aw}x${report.screen.ah}`,
+      report.screen.ow <= report.screen.aw &&
+      report.screen.oh <= report.screen.ah);
+  add('cores', '>=4', report.cores, report.cores >= 4);
+  add('voices', '>=1', report.voices, report.voices >= 1);
+  add('devices', '>=1', report.devices, report.devices >= 1);
+  return { dirId, ok: checks.every((c) => c.pass !== false),
+           checks, snapshot: report };
 }
 
 /**
@@ -418,6 +487,17 @@ export async function startRoxy(options = {}) {
           }
         }
         return ok(res, { rows, total: rows.length });
+      }
+
+      // ---- 指纹一致性自检（本项目增强，真实 Roxy 没有）----
+      if (req.method === 'GET' && url.pathname === '/browser/selfcheck') {
+        const dirId = url.searchParams.get('dirId');
+        if (!meta.profiles[dirId]) return fail(res, 'Profile does not exist');
+        try {
+          return ok(res, await selfcheck(meta, dirId));
+        } catch (err) {
+          return fail(res, err.message);
+        }
       }
 
       return fail(res, `Unknown endpoint: ${req.method} ${url.pathname}`, 404);

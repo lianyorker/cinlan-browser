@@ -42,6 +42,7 @@ export function normalizeProfile(input, existing) {
       input.geolocationPermission ?? existing?.geolocationPermission ?? 'allow',
     spoofOff: input.spoofOff ?? existing?.spoofOff ?? null,
     windowSize: { width, height },
+    screenSize: input.screenSize ?? existing?.screenSize ?? null,
     muted: input.muted ?? existing?.muted ?? false,
     blockImages: input.blockImages ?? existing?.blockImages ?? false,
     blockVideos: input.blockVideos ?? existing?.blockVideos ?? false,
@@ -142,7 +143,7 @@ export function buildArgs(profile, runtime) {
  * 命令行给不了时区与地理位置（实测 --fingerprint-timezone 是无效参数，
  * 时区恒等于系统时区），只能靠 Emulation 域在页面脚本执行前覆盖。
  * @param {object} profile 归一化后的配置
- * @returns {{timezone:string|null, locale:string|null, geolocation:object|null, permission:string}}
+ * @returns {{timezone:string|null, locale:string|null, geolocation:object|null, permission:string, screenSize:object|null, voices:object[]}}
  */
 export function cdpOverrides(profile) {
   return {
@@ -150,5 +151,49 @@ export function cdpOverrides(profile) {
     locale: profile.locale || profile.lang || null,
     geolocation: profile.geolocation || null,
     permission: profile.geolocationPermission || 'allow',
+    // screen.* 注入伪装：xvfb 虚拟屏（800x600）才是真实值，内核伪装
+    // 实测没生效——裸奔会出「窗口比屏大」的几何矛盾。profile 给过屏用给的，
+    // 没给按 windowSize+40 派生：窗口=avail 是最大化非全屏的自洽几何。
+    screenSize: profile.screenSize ||
+      (profile.windowSize
+        ? { width: profile.windowSize.width,
+            height: profile.windowSize.height + 40 }
+        : null),
+    voices: _voicesFor(profile.lang),
   };
+}
+
+/**
+ * 桌面 Chrome 的语音表：Microsoft(SAPI, localService=true) + Google 网络
+ * 语音(localService=false)组合，按档语言组装。服务器 Linux 内核裸奔返回
+ * 空数组，是明确的 bot tell。
+ */
+const _VOICE_TABLE = {
+  en: [['Microsoft Zira - English (United States)', 'en-US'],
+       ['Google US English', 'en-US']],
+  pt: [['Microsoft Maria - Portuguese (Brazil)', 'pt-BR'],
+       ['Google português do Brasil', 'pt-BR'],
+       ['Google US English', 'en-US']],
+  ja: [['Microsoft Nanami - Japanese (Japan)', 'ja-JP'],
+       ['Google 日本語', 'ja-JP'], ['Google US English', 'en-US']],
+  ko: [['Microsoft Heami - Korean (Korea)', 'ko-KR'],
+       ['Google 한국의', 'ko-KR'], ['Google US English', 'en-US']],
+  zh: [['Microsoft Xiaoxiao - Chinese (Simplified)', 'zh-CN'],
+       ['Google 普通话（中国大陆）', 'zh-CN'],
+       ['Google US English', 'en-US']],
+  es: [['Microsoft Helena - Spanish (Spain)', 'es-ES'],
+       ['Google español', 'es-ES'], ['Google US English', 'en-US']],
+  de: [['Microsoft Katja - German (Germany)', 'de-DE'],
+       ['Google Deutsch', 'de-DE'], ['Google US English', 'en-US']],
+  fr: [['Microsoft Hortense - French (France)', 'fr-FR'],
+       ['Google français', 'fr-FR'], ['Google US English', 'en-US']],
+};
+
+function _voicesFor(lang) {
+  const base = String(lang || 'en-US').split('-')[0];
+  const entries = _VOICE_TABLE[base] || _VOICE_TABLE.en;
+  return entries.map(([name, l], i) => ({
+    name, lang: l, voiceURI: name,
+    default: i === 0, localService: name.startsWith('Microsoft'),
+  }));
 }
