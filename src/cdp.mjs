@@ -143,7 +143,11 @@ export async function attachOverrides(port, overrides) {
     // 页面可能在我们处理期间就被关掉，这时 send 会超时——属于正常情况。
     const { sessionId, targetInfo } = msg.params;
     try {
-      if (targetInfo.type === 'page' && !injected.has(targetInfo.targetId)) {
+      // page + OOPIF iframe 都要注入：跨域 iframe（recaptcha 一类）是独立
+      // renderer/session，只注 page 会让 iframe 里的脚本读到系统时区，
+      // 与主页注入值矛盾——风控眼里就是「同一页两个时区」。
+      const t = targetInfo.type;
+      if ((t === 'page' || t === 'iframe') && !injected.has(targetInfo.targetId)) {
         injected.add(targetInfo.targetId);
         try {
           await applyToSession(send, sessionId, overrides);
@@ -193,7 +197,8 @@ export async function attachOverrides(port, overrides) {
     let pages = [];
     try {
       const { targetInfos } = await send('Target.getTargets');
-      pages = targetInfos.filter((t) => t.type === 'page');
+      pages = targetInfos.filter(
+        (t) => t.type === 'page' || t.type === 'iframe');
     } catch {
       pages = [];
     }

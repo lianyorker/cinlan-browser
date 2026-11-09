@@ -86,6 +86,18 @@ export function buildArgs(profile, runtime) {
     '--disable-session-crashed-bubble',
     // WebRTC 的 STUN/UDP 绕开 --proxy-server，不掐死真实出口 IP 会从候选地址里漏出去
     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    // QUIC/HTTP3 走 UDP 443，穿不过 TCP 代理——Chromium 理论上对代理目标自动
+    // 退 TCP，但显式禁掉等于把「绕开代理直连 UDP」这条缝焊死（同理 WebRTC）。
+    '--disable-quic',
+    // 收敛后台出网：组件更新/域名可靠性上报/链接 ping/crashpad 都经代理打
+    // Google 服务，对自动化只有噪声没有收益。指纹一致性另算，先断流量面。
+    '--disable-component-update',
+    '--disable-domain-reliability',
+    '--no-pings',
+    '--disable-breakpad',
+    // Linux 服务器没有 kwallet/gnome-keyring，缺省 store 会触发系统密钥环
+    // 探测；basic 落盘明码存，反正 profile 目录本来就是我们的私密空间。
+    '--password-store=basic',
     // Linux：服务器内核常关 userns，Chrome sandbox 拉不起来直接死。
     // 指纹伪装在内核补丁层做，关 OS sandbox 不影响指纹面。
     ...(process.platform === 'win32' ? [] : ['--no-sandbox', '--disable-setuid-sandbox']),
