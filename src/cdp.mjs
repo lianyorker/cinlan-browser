@@ -388,21 +388,11 @@ export async function openUrls(port, urls) {
  */
 function _spoofScript(o) {
   const parts = [];
-  if (o.screenSize && o.screenSize.width && o.screenSize.height) {
-    parts.push(`{
-  const _w=${Number(o.screenSize.width) || 1280}, _h=${Number(o.screenSize.height) || 800};
-  const _sd={width:_w,height:_h,availWidth:_w,
-    availHeight:Math.max(_h-40,1),availLeft:0,availTop:0,
-    colorDepth:24,pixelDepth:24};
-  for (const _k in _sd) {
-    try { Object.defineProperty(screen, _k, {get:()=>_sd[_k]}); } catch(e){}
-  }
-}`);
-  }
+  // 单块注入：种子化设备面 + toString 掩码 + 原型层 getter——
+  // 伪装过的原生函数若被 Function.prototype.toString 读到 JS 源码
+  // 就是 lies 检测的现成证据；getter 挂实例上 vs 真 Chrome 挂原型，
+  // hasOwnProperty 一查也不对。全部一次注全、共享掩码作用域。
   parts.push(`{
-// 种子化设备面：同一档内稳定（像真机），档与档之间全换——
-// 不然所有窗共享同一 SwiftShader renderer/28 核/随机设备 ID，
-// 批量注册在风控眼里就是同一台设备反复开号。
 let _st=${(o.seed >>> 0) || 1};
 const _nx=()=>{_st=(_st+0x6D2B79F5)|0;
   let t=Math.imul(_st^(_st>>>15),1|_st);
@@ -412,29 +402,52 @@ const _pk=(a)=>a[Math.floor(_nx()*a.length)];
 const _hx=(n)=>{let s='';while(s.length<n)
   s+=Math.floor(_nx()*0xffffffff).toString(16).padStart(8,'0');
   return s.slice(0,n);};
+// ———— toString 掩码：伪装函数一律报 [native code] ————
+const _ots=Function.prototype.toString;
+const _fm=new Map();
+const _mg=(f,n)=>{_fm.set(f,'function '+n+'() { [native code] }');return f};
+Function.prototype.toString=_mg(function(){
+  if(_fm.has(this))return _fm.get(this);
+  return _ots.call(this);
+},'toString');
+// 伪装成原生 getter：'function get name() { [native code] }'
+const _gm=(n,v)=>_mg(function(){return v},'get '+n);
+// ———— screen：真 Chrome getter 在 Screen.prototype ————
+const _ss=${JSON.stringify(o.screenSize || null)};
+if(_ss&&_ss.width&&_ss.height){
+  const _w=_ss.width,_h=_ss.height;
+  const _sd={width:_w,height:_h,availWidth:_w,
+    availHeight:Math.max(_h-40,1),availLeft:0,availTop:0,
+    colorDepth:24,pixelDepth:24};
+  for(const _k in _sd){
+    try{Object.defineProperty(Screen.prototype,_k,{get:_gm(_k,_sd[_k])})}catch(e){}
+  }
+}
+// ———— mediaDevices：构造器缺失先补，方法挂原型 ————
 try {
   const _mk=(kind,id,gid)=>({deviceId:id,groupId:gid,kind,label:'',
-    toJSON(){return{deviceId:this.deviceId,groupId:this.groupId,
-                    kind:this.kind,label:this.label};}});
+    toJSON:_mg(function(){return{deviceId:this.deviceId,
+      groupId:this.groupId,kind:this.kind,label:this.label}},'toJSON')});
   const _devs=[_mk('audioinput','default',_hx(64)),
     _mk('audioinput','communications',_hx(64)),
     _mk('audiooutput','default',_hx(64)),
     _mk('audiooutput','communications',_hx(64)),
     _mk('videoinput',_hx(64),_hx(64))];
-  const _enum=()=>Promise.resolve(_devs.slice());
-  if (navigator.mediaDevices && window.MediaDevices &&
-      MediaDevices.prototype.enumerateDevices) {
-    MediaDevices.prototype.enumerateDevices=_enum;
-  } else {
-    // 这个 build 连 mediaDevices 对象都没有——本身就是 tell，造一个
-    try {
-      Object.defineProperty(navigator, 'mediaDevices',
-        {get:()=>({enumerateDevices:_enum})});
-    } catch(e){}
+  const _enum=_mg(()=>Promise.resolve(_devs.slice()),'enumerateDevices');
+  if(!window.MediaDevices){
+    try{window.MediaDevices=_mg(function MediaDevices(){},'MediaDevices')}catch(e){}
   }
-} catch(e){}
+  if(window.MediaDevices&&MediaDevices.prototype){
+    try{MediaDevices.prototype.enumerateDevices=_enum}catch(e){}
+    try{
+      const _md=new MediaDevices();
+      Object.defineProperty(Navigator.prototype,'mediaDevices',
+        {get:_gm('mediaDevices',_md)});
+    }catch(e){}
+  }
+}catch(e){}
+// ———— WebGL vendor/renderer：每 seed 换真桌面 GPU 串 ————
 try {
-  // 桌面 GPU 池（真实 Chrome ANGLE D3D11 报告串），按 seed 每窗换一个
   const _vr=_pk([
     ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
     ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
@@ -446,23 +459,25 @@ try {
   for (const _C of [window.WebGLRenderingContext,
                     window.WebGL2RenderingContext]) {
     if (!_C || !_C.prototype || !_C.prototype.getParameter) continue;
-    const _gp=_C.prototype.getParameter;
-    _C.prototype.getParameter=function(p){
+    const _ogp=_C.prototype.getParameter;
+    _C.prototype.getParameter=_mg(function(p){
       if(p===0x9245) return _vr[0];   // UNMASKED_VENDOR_WEBGL
       if(p===0x9246) return _vr[1];   // UNMASKED_RENDERER_WEBGL
-      return _gp.call(this,p);
-    };
+      return _ogp.call(this,p);
+    },'getParameter');
   }
 } catch(e){}
+// ———— cores/deviceMemory：挂 Navigator.prototype ————
 try {
   const _cores=_pk([4,6,8,8,8,12,16]);
-  const _mem=_pk([4,8,8,8,16]);
-  Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>_cores});
-  Object.defineProperty(navigator,'deviceMemory',{get:()=>_mem});
+  const _mem=_pk([4,8,8,8]);   // Chrome 上限 8GB，16 是矛盾值
+  Object.defineProperty(Navigator.prototype,'hardwareConcurrency',
+    {get:_gm('hardwareConcurrency',_cores)});
+  Object.defineProperty(Navigator.prototype,'deviceMemory',
+    {get:_gm('deviceMemory',_mem)});
 } catch(e){}
+// ———— userAgentData：ungoogled 缺失补全（挂原型） ————
 try {
-  // ungoogled-chromium 缺 userAgentData——UA 串号称 Chrome/150，
-  // 真 Chrome 必有这个对象，缺失=矛盾 tell。只在缺失时补造。
   if (!navigator.userAgentData) {
     const _b=[{brand:'Not/A)Brand',version:'8'},
       {brand:'Chromium',version:'150'},
@@ -471,27 +486,27 @@ try {
     _fb[0]={brand:'Not/A)Brand',version:'8.0.0.0'};
     const _uad={
       brands:_b.slice(), mobile:false, platform:'Windows',
-      getHighEntropyValues:(h)=>Promise.resolve({
+      getHighEntropyValues:_mg((h)=>Promise.resolve({
         architecture:'x86',bitness:'64',brands:_b.slice(),
         fullVersionList:_fb.slice(),mobile:false,model:'',
-        platform:'Windows',platformVersion:'15.0.0',
-        uaFullVersion:'150.0.0.0',wow64:false}),
-      toJSON(){return{brands:_b.slice(),mobile:false,
-        platform:'Windows'};}};
-    Object.defineProperty(navigator,'userAgentData',{get:()=>_uad});
+        platform:'Windows',platformVersion:'10.0.0',
+        uaFullVersion:'150.0.0.0',wow64:false}),'getHighEntropyValues'),
+      toJSON:_mg(function(){return{brands:_b.slice(),mobile:false,
+        platform:'Windows'};},'toJSON')};
+    Object.defineProperty(Navigator.prototype,'userAgentData',
+      {get:_gm('userAgentData',_uad)});
   }
 } catch(e){}
+// ———— speechSynthesis voices ————
+const _vs=${JSON.stringify(o.voices || [])};
+if(_vs.length){
+  try{
+    if(window.speechSynthesis&&speechSynthesis.getVoices){
+      speechSynthesis.getVoices=_mg(()=>_vs.slice(),'getVoices');
+    }
+  }catch(e){}
+}
 }`);
-  if (Array.isArray(o.voices) && o.voices.length) {
-    parts.push(`{
-try {
-  if (window.speechSynthesis && speechSynthesis.getVoices) {
-    const _v=${JSON.stringify(o.voices)};
-    speechSynthesis.getVoices=()=>_v.slice();
-  }
-} catch(e){}
-}`);
-  }
   return parts.join('\n');
 }
 
