@@ -446,27 +446,10 @@ try {
     }catch(e){}
   }
 }catch(e){}
-// ———— WebGL vendor/renderer：每 seed 换真桌面 GPU 串 ————
-try {
-  const _vr=_pk([
-    ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-    ['Google Inc. (Intel)','ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-    ['Google Inc. (NVIDIA)','ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 (0x00001F91) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-    ['Google Inc. (NVIDIA)','ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-    ['Google Inc. (AMD)','ANGLE (AMD, AMD Radeon RX 580 (0x000067DF) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-    ['Google Inc. (AMD)','ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)'],
-  ]);
-  for (const _C of [window.WebGLRenderingContext,
-                    window.WebGL2RenderingContext]) {
-    if (!_C || !_C.prototype || !_C.prototype.getParameter) continue;
-    const _ogp=_C.prototype.getParameter;
-    _C.prototype.getParameter=_mg(function(p){
-      if(p===0x9245) return _vr[0];   // UNMASKED_VENDOR_WEBGL
-      if(p===0x9246) return _vr[1];   // UNMASKED_RENDERER_WEBGL
-      return _ogp.call(this,p);
-    },'getParameter');
-  }
-} catch(e){}
+// WebGL vendor/renderer 由内核 --fingerprint 按 seed 统一伪装（C++ 层，
+// 含 WEBGL_debug_renderer_info 扩展门控与能力参数一致性）。JS 层再覆盖
+// getParameter 只会和内核的 seed 派生 GPU + SwiftShader 实际能力矛盾，
+// 制造「GPU 字符串 vs 能力指纹」不一致——这里刻意不碰。
 // ———— cores/deviceMemory：挂 Navigator.prototype ————
 try {
   const _cores=_pk([4,6,8,8,8,12,16]);
@@ -482,7 +465,7 @@ try {
     const _b=[{brand:'Not/A)Brand',version:'8'},
       {brand:'Chromium',version:'150'},
       {brand:'Google Chrome',version:'150'}];
-    const _fb=_b.map(x=>({brand:x.brand,version:'150.0.0.0'}));
+    const _fb=_b.map(x=>({brand:x.brand,version:'150.0.7871.186'}));
     _fb[0]={brand:'Not/A)Brand',version:'8.0.0.0'};
     const _uad={
       brands:_b.slice(), mobile:false, platform:'Windows',
@@ -490,7 +473,7 @@ try {
         architecture:'x86',bitness:'64',brands:_b.slice(),
         fullVersionList:_fb.slice(),mobile:false,model:'',
         platform:'Windows',platformVersion:'10.0.0',
-        uaFullVersion:'150.0.0.0',wow64:false}),'getHighEntropyValues'),
+        uaFullVersion:'150.0.7871.186',wow64:false}),'getHighEntropyValues'),
       toJSON:_mg(function(){return{brands:_b.slice(),mobile:false,
         platform:'Windows'};},'toJSON')};
     Object.defineProperty(Navigator.prototype,'userAgentData',
@@ -501,7 +484,13 @@ try {
 const _vs=${JSON.stringify(o.voices || [])};
 if(_vs.length){
   try{
-    if(window.speechSynthesis&&speechSynthesis.getVoices){
+    // 真 Chrome 的 getVoices 在 SpeechSynthesis.prototype 上，不是实例上；
+    // 挂原型层，own-property 枚举才和真机一致。
+    if(window.SpeechSynthesis&&SpeechSynthesis.prototype){
+      Object.defineProperty(SpeechSynthesis.prototype,'getVoices',
+        {value:_mg(function(){return _vs.slice();},'getVoices'),
+         writable:true,configurable:true});
+    }else if(window.speechSynthesis&&speechSynthesis.getVoices){
       speechSynthesis.getVoices=_mg(()=>_vs.slice(),'getVoices');
     }
   }catch(e){}

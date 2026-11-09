@@ -90,6 +90,15 @@ export function buildArgs(profile, runtime) {
     // QUIC/HTTP3 走 UDP 443，穿不过 TCP 代理——Chromium 理论上对代理目标自动
     // 退 TCP，但显式禁掉等于把「绕开代理直连 UDP」这条缝焊死（同理 WebRTC）。
     '--disable-quic',
+    // WebGL：无 GPU 服务器上 getContext 恒 null 是明显 bot tell。
+    // --enable-unsafe-swiftshader 是 Chrome 137+ 必需的 opt-in；必须同时把
+    // ANGLE 后端钉成完整 swiftshader——不钉时 Chromium 自动选
+    // swiftshader-webgl 变体，那玩意在本机会把 GPU 进程锁死（0% CPU，
+    // 渲染主线程跟着僵死）。实测 full swiftshader：webgl/webgl2 均可用，
+    // 渲染器串由内核 --fingerprint 按 seed 伪装。
+    '--enable-unsafe-swiftshader',
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
     // 收敛后台出网：组件更新/域名可靠性上报/链接 ping/crashpad 都经代理打
     // Google 服务，对自动化只有噪声没有收益。指纹一致性另算，先断流量面。
     '--disable-component-update',
