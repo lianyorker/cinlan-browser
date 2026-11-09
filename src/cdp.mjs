@@ -460,6 +460,27 @@ try {
   Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>_cores});
   Object.defineProperty(navigator,'deviceMemory',{get:()=>_mem});
 } catch(e){}
+try {
+  // ungoogled-chromium 缺 userAgentData——UA 串号称 Chrome/150，
+  // 真 Chrome 必有这个对象，缺失=矛盾 tell。只在缺失时补造。
+  if (!navigator.userAgentData) {
+    const _b=[{brand:'Not/A)Brand',version:'8'},
+      {brand:'Chromium',version:'150'},
+      {brand:'Google Chrome',version:'150'}];
+    const _fb=_b.map(x=>({brand:x.brand,version:'150.0.0.0'}));
+    _fb[0]={brand:'Not/A)Brand',version:'8.0.0.0'};
+    const _uad={
+      brands:_b.slice(), mobile:false, platform:'Windows',
+      getHighEntropyValues:(h)=>Promise.resolve({
+        architecture:'x86',bitness:'64',brands:_b.slice(),
+        fullVersionList:_fb.slice(),mobile:false,model:'',
+        platform:'Windows',platformVersion:'15.0.0',
+        uaFullVersion:'150.0.0.0',wow64:false}),
+      toJSON(){return{brands:_b.slice(),mobile:false,
+        platform:'Windows'};}};
+    Object.defineProperty(navigator,'userAgentData',{get:()=>_uad});
+  }
+} catch(e){}
 }`);
   if (Array.isArray(o.voices) && o.voices.length) {
     parts.push(`{
