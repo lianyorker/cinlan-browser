@@ -13,6 +13,19 @@
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * 页面→本机的端口扫描封锁表。
+ *
+ * 网站 fetch/WebSocket 打 127.0.0.1/localhost 各端口，按响应时序就能
+ * 摸出「这台机器开着调试端口(9300+)/API(9410/9411)/别的服务」——调试
+ * 端口活着本身就是自动化铁证。商用指纹浏览器叫「端口扫描保护」，默认开。
+ * 这里把 loopback 全禁掉：正常站点不需要连用户本机服务。
+ */
+const _LOCAL_BLOCKS = [
+  '*://127.0.0.1/*', '*://localhost/*', '*://*.localhost/*',
+  '*://[::1]/*', '*://[0:0:0:0:0:0:0:1]/*',
+];
+
+/**
  * 取浏览器的 CDP WebSocket 端点。
  *
  * 返回值只有两种：端点字符串，或 null。null 专指「端口上没人应答」——
@@ -292,6 +305,12 @@ export async function openUrls(port, urls) {
  * @param {object} overrides 覆盖项
  */
 async function applyToSession(send, sessionId, overrides) {
+  // 端口扫描保护：拦页面→loopback 的一切请求（商用指纹浏览器的
+  // scan_port_type 默认开）。失败不致命，页面照常跑。
+  try {
+    await send('Network.enable', {}, sessionId);
+    await send('Network.setBlockedURLs', { urls: _LOCAL_BLOCKS }, sessionId);
+  } catch { /* 个别 target 不支持就当没开 */ }
   if (overrides.timezone) {
     await send('Emulation.setTimezoneOverride', { timezoneId: overrides.timezone }, sessionId);
   }

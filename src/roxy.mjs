@@ -23,6 +23,17 @@ import { loadStore, saveStore } from './store.mjs';
 const META_FILE = join(DATA_DIR, 'roxy.json');
 const DEFAULT_WORKSPACE_ID = 1;
 
+/**
+ * 常见 Windows 笔记本分辨率池：按 seed 取模，同 seed 恒同档。
+ * 全档共用 1280x800 是「这批账号同一台机器」的关联信号——商用指纹
+ * 浏览器分辨率按环境随机。池子收敛在中档笔记本档位，避免造出比内核
+ * 伪装屏还大的窗口。
+ */
+const _WINDOW_SIZES = [
+  [1366, 768], [1440, 900], [1536, 864], [1600, 900],
+  [1280, 720], [1360, 768], [1280, 800],
+];
+
 /** Roxy 的 dirId 是 32 位小写十六进制，保持一致以免调用方做长度校验时出错。 */
 function newDirId() {
   return randomBytes(16).toString('hex');
@@ -159,6 +170,12 @@ async function openProfile(meta, dirId, body) {
   if (fi.language) patch.lang = fi.language;
   if (fi.locale) patch.locale = fi.locale;
   if (fi.geolocation) patch.geolocation = fi.geolocation;
+  // spoofOff 透传：需要完整 canvas 伪装的档可用 fingerInfo.spoofOff
+  // 显式开启/调整；不设则走全局默认（canvas 关，防 workbuddy.ai 崩）。
+  if (fi.spoofOff !== undefined) patch.spoofOff = fi.spoofOff;
+  // 屏幕尺寸按 seed 派生：同 seed 同屏、换 seed 换屏。
+  const ws = _WINDOW_SIZES[seed % _WINDOW_SIZES.length];
+  patch.windowSize = { width: ws[0], height: ws[1] };
   if (body.url) patch.startUrls = [String(body.url)];
   if (Array.isArray(body.args)) {
     patch.extraArgs = body.args.filter((a) => typeof a === 'string');

@@ -124,9 +124,29 @@ function handleSocks(client, up) {
 function handleHttp(client, up) {
   client.once('data', (data) => {
     const head = data.toString('latin1');
-    const match = /^CONNECT\s+(\S+)\s+HTTP\/1\.[01]/i.exec(head);
+    const match = /^(CONNECT|[A-Z]+)\s+(\S+)\s+HTTP\/1\.[01]/i.exec(head);
     if (!match) return client.destroy();
-    const target = match[1];
+    const isConnect = match[1].toUpperCase() === 'CONNECT';
+    let target = match[2];
+    // 非 CONNECT 是 http:// 直链请求（absolute-URI）：向上游 CONNECT
+    // 到 Host:80 建隧道，把请求行改写成 origin-form 后原样放回去。
+    let forward = data;
+    if (!isConnect) {
+      let host = /^\s*Host:\s*([^\r\n:]+)/im.exec(head)?.[1]?.trim();
+      if (!host) {
+        try { host = new URL(target).hostname; } catch { /* 无法解析就弃 */ }
+      }
+      if (!host) return client.destroy();
+      target = `${host}:80`;
+      const reqLineEnd = head.indexOf('\r\n');
+      if (reqLineEnd === -1) return client.destroy();
+      const newReqLine = head.slice(0, reqLineEnd).replace(
+        /^([A-Z]+)\s+https?:\/\/[^/\s]+/i, '$1 ');
+      forward = Buffer.concat([
+        Buffer.from(`${newReqLine}\r\n`, 'latin1'),
+        data.subarray(reqLineEnd + 2),
+      ]);
+    }
 
     const upstream = net.connect(up.port, up.host, () => {
       upstream.on('error', () => { client.destroy(); upstream.destroy(); });
@@ -138,7 +158,12 @@ function handleHttp(client, up) {
       upstream.once('data', (reply) => {
         const statusLine = reply.toString('latin1').split('\r\n')[0];
         if (!/\s200\s/.test(statusLine)) return client.destroy();
-        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (isConnect) {
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        } else {
+          // 直链：隧道建好后把改写过的原始请求放进去
+          upstream.write(forward);
+        }
         upstream.pipe(client);
         client.pipe(upstream);
       });
