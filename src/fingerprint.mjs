@@ -96,9 +96,12 @@ export function buildArgs(profile, runtime) {
     // swiftshader-webgl 变体，那玩意在本机会把 GPU 进程锁死（0% CPU，
     // 渲染主线程跟着僵死）。实测 full swiftshader：webgl/webgl2 均可用，
     // 渲染器串由内核 --fingerprint 按 seed 伪装。
-    '--enable-unsafe-swiftshader',
-    '--use-gl=angle',
-    '--use-angle=swiftshader',
+    // CB_SWIFTSHADER=0 跳过：有真 GPU 的本机强软渲染会白屏/拖死合成器。
+    ...(process.env.CB_SWIFTSHADER === '0' ? [] : [
+      '--enable-unsafe-swiftshader',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+    ]),
     // 收敛后台出网：组件更新/域名可靠性上报/链接 ping/crashpad 都经代理打
     // Google 服务，对自动化只有噪声没有收益。指纹一致性另算，先断流量面。
     '--disable-component-update',
