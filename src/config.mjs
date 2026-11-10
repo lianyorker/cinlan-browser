@@ -43,8 +43,33 @@ export const DEFAULT_HOST = process.env.CB_HOST || '127.0.0.1';
  *
  * canvas 注入会让 workbuddy.ai 等站的渲染进程崩（Crashpad_NotConnectedToHandler），
  * 四组对照确认只有 canvas 一项触发。需要完整 canvas 伪装时用环境变量覆盖。
+ * 策略：
+ *   - 内核层：默认关（spoofOff='canvas'），避免渲染崩
+ *   - JS 层：cdp.mjs 注入的种子化逐像素噪声默认全域开
+ *     （CB_CANVAS_SPOOF=0 关）——JS 补丁碰不到渲染管线，没有崩的机制
  */
 export const DEFAULT_SPOOF_OFF = process.env.CB_DISABLE_SPOOFING ?? 'canvas';
+
+/** WebRTC IP 处理策略。
+ *   disable_non_proxied_udp      - 旧模式，彻底禁 UDP（安全但明显）
+ *   default_public_interface_only - 推荐，只出公网 IP（需代理支持 UDP）
+ *   default_public_and_private_interfaces - 兼容模式
+ * 通过 CB_WEBRTC_MODE 覆盖，默认 default_public_interface_only。
+ */
+export const WEBRTC_MODE = process.env.CB_WEBRTC_MODE || 'default_public_interface_only';
+
+/** 行为指纹伪装开关（鼠标/指针事件坐标抖动）。
+ *   CB_BEHAVIOR_SPOOF=1 开启。商用护城河项，种子化 ±1px 抖动模拟人手。
+ *   默认关，避免干扰正常交互；需时显式开启。
+ */
+export const BEHAVIOR_SPOOF = process.env.CB_BEHAVIOR_SPOOF === '1';
+
+/** Canvas 指纹噪音保护开关（JS 注入层）。
+ *   默认开。CB_CANVAS_SPOOF=0 显式关闭。JS 补丁在页面世界运行、
+ *   不碰内核渲染管线，全域启用无崩溃风险（崩的是内核 canvas 伪装，
+ *   走 DEFAULT_SPOOF_OFF 单独管）。
+ */
+export const CANVAS_SPOOF = process.env.CB_CANVAS_SPOOF !== '0';
 
 /** 调试端口分配区间起点。 */
 export const CDP_PORT_BASE = Number(process.env.CB_CDP_PORT_BASE || 9300);

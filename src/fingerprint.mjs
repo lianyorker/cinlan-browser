@@ -4,6 +4,7 @@
  * 只负责「命令行能表达的部分」；时区、地理位置、语言覆盖这些
  * 命令行表达不了的，由 cdp.mjs 在浏览器起来后注入。
  */
+import { WEBRTC_MODE } from './config.mjs';
 
 /** 允许伪造的操作系统。 */
 export const PLATFORMS = ['windows', 'linux', 'macos'];
@@ -26,7 +27,8 @@ export function normalizeProfile(input, existing) {
     throw new Error(`platform 只能是 ${PLATFORMS.join(' / ')}`);
   }
 
-  const size = input.windowSize ?? existing?.windowSize ?? { width: 1280, height: 800 };
+  const size = input.windowSize ?? existing?.windowSize
+    ?? _seededWindowSize(seed);
   const width = Number(size.width) || 1280;
   const height = Number(size.height) || 800;
 
@@ -59,6 +61,23 @@ export function randomSeed() {
   return Math.floor(Math.random() * 2147483646) + 1;
 }
 
+// 常见桌面窗口分辨率与权重（约等于真实世界分布，同量级常见值为主）。
+// 不传 windowSize 的档按 seed 派生——全档钉死 1280x800 既是罕见值又是批量关联面。
+const _WS_POOL = [
+  [1920, 1080, 30], [1536, 864, 14], [1366, 768, 14], [1440, 900, 10],
+  [1600, 900, 10], [2560, 1440, 8], [1280, 720, 6], [1920, 1200, 4],
+  [1680, 1050, 4],
+];
+
+function _seededWindowSize(seed) {
+  const total = _WS_POOL.reduce((a, e) => a + e[2], 0);
+  let r = (seed >>> 0) % total;
+  for (const [w, h, wt] of _WS_POOL) {
+    if ((r -= wt) < 0) return { width: w, height: h };
+  }
+  return { width: 1920, height: 1080 };
+}
+
 /**
  * 组装 Chromium 命令行参数。
  *
@@ -86,7 +105,12 @@ export function buildArgs(profile, runtime) {
     '--hide-crash-restore-bubble',
     '--disable-session-crashed-bubble',
     // WebRTC 的 STUN/UDP 绕开 --proxy-server，不掐死真实出口 IP 会从候选地址里漏出去
-    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    // 商用指纹浏览器默认 default_public_interface_only：只暴露公网出口接口 IP，
+    // 结合住宅代理 UDP 转发更真实。CB_WEBRTC_MODE 可覆盖：
+    //   disable_non_proxied_udp  - 旧模式，彻底禁 UDP（安全但明显）
+    //   default_public_interface_only - 推荐，只出公网 IP（需代理支持 UDP）
+    //   default_public_and_private_interfaces - 兼容模式
+    `--force-webrtc-ip-handling-policy=${WEBRTC_MODE}`,
     // QUIC/HTTP3 走 UDP 443，穿不过 TCP 代理——Chromium 理论上对代理目标自动
     // 退 TCP，但显式禁掉等于把「绕开代理直连 UDP」这条缝焊死（同理 WebRTC）。
     '--disable-quic',
@@ -163,6 +187,10 @@ export function cdpOverrides(profile) {
     locale: profile.locale || profile.lang || null,
     geolocation: profile.geolocation || null,
     permission: profile.geolocationPermission || 'allow',
+    // 档平台喂给 UA-CH（page 兜底 + worker 补丁）：platform/platformVersion
+    // 派生由 attachOverrides 统一做（_UAD_PLATFORM/_uadPlatformVersion）。
+    platform: profile.platform || 'windows',
+    platformVersion: profile.platformVersion || null,
     // screen.* 注入伪装：xvfb 虚拟屏（800x600）才是真实值，内核伪装
     // 实测没生效——裸奔会出「窗口比屏大」的几何矛盾。profile 给过屏用给的，
     // 没给按 windowSize+40 派生：窗口=avail 是最大化非全屏的自洽几何。
@@ -173,6 +201,12 @@ export function cdpOverrides(profile) {
         : null),
     voices: _voicesFor(profile.lang),
     seed: profile.seed || null,
+    // 行为伪装默认关（CB_BEHAVIOR_SPOOF=1 开）：±1px 事件抖动会干扰
+    // 自动化驱动的坐标断言。Canvas JS 噪声默认开（CB_CANVAS_SPOOF=0 关）：
+    // 崩渲染进程的是内核 C++ canvas 伪装（spoofOff 已关），JS 层补丁在
+    // 页面世界运行，全域可用——全档同一张真 canvas 是最大的批量关联面。
+    behaviorSpoof: process.env.CB_BEHAVIOR_SPOOF === '1',
+    canvasSpoof: process.env.CB_CANVAS_SPOOF !== '0',
   };
 }
 
