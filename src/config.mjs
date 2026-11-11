@@ -71,6 +71,21 @@ export const BEHAVIOR_SPOOF = process.env.CB_BEHAVIOR_SPOOF === '1';
  */
 export const CANVAS_SPOOF = process.env.CB_CANVAS_SPOOF !== '0';
 
+/**
+ * 人机校验 solver 全局默认开关（src/solver.mjs）。
+ *   CB_SOLVER=1 全档默认开；档级 fingerInfo.solver 可单独覆盖
+ *   （true/false 都可，覆盖全局默认）。solver 是窗内异步 watcher：
+ *   识别验证码厂商 iframe → reCAPTCHA 自动解，其余 v1 只记录。
+ */
+export const SOLVER_DEFAULT = process.env.CB_SOLVER === '1';
+
+/** solver 的 LLM 视觉端点（与 cinlan-solver/google_captcha 同默认）。 */
+export const SOLVER_LLM = {
+  base: (process.env.CB_LLM_BASE || 'https://api.cinlan.online').replace(/\/+$/, ''),
+  key: process.env.CB_LLM_KEY || '',
+  model: process.env.CB_LLM_MODEL || 'glm-5.3-flash',
+};
+
 /** 调试端口分配区间起点。 */
 export const CDP_PORT_BASE = Number(process.env.CB_CDP_PORT_BASE || 9300);
 

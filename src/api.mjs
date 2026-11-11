@@ -5,8 +5,9 @@
  */
 import { cpSync, existsSync, rmSync } from 'node:fs';
 
-import { DEFAULT_SPOOF_OFF, PROFILES_DIR } from './config.mjs';
+import { DEFAULT_SPOOF_OFF, PROFILES_DIR, SOLVER_DEFAULT, SOLVER_LLM } from './config.mjs';
 import { attachOverrides, openUrls } from './cdp.mjs';
+import { attachSolver } from './solver.mjs';
 import { buildArgs, cdpOverrides, normalizeProfile, randomSeed } from './fingerprint.mjs';
 import { findFreePort, isAlive, launch, shutdown, userDataDirOf } from './launcher.mjs';
 import { needsRelay, parseProxy, probeProxy, startRelay } from './proxy.mjs';
@@ -26,11 +27,14 @@ const INJECTORS = new Map();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 每个 profile 的人机校验 watcher 通道（solver.mjs），同注入通道一样常驻。 */
+const SOLVERS = new Map();
+
 /** 影响「同一个档是否需要重启」的配置项。 */
 const RESTART_KEYS = [
   'seed', 'platform', 'platformVersion', 'lang', 'timezone', 'locale',
   'geolocation', 'geolocationPermission', 'spoofOff', 'windowSize',
-  'headless', 'proxy', 'muted', 'extraArgs',
+  'headless', 'proxy', 'muted', 'extraArgs', 'solver',
 ];
 
 /**
@@ -283,6 +287,19 @@ export async function startProfile(id, overrides = {}) {
   // 通道不关：关掉就等于撤掉时区/语言/地理位置的覆盖
   if (injector) INJECTORS.set(id, injector);
 
+  // 人机校验 watcher：档级 solver 显式 > 全局 CB_SOLVER 默认。
+  // 先清旧通道——复用档重开时 solver 可能已挂但配置变过。
+  closeSolver(id);
+  const solverOn = config.solver ?? SOLVER_DEFAULT;
+  if (solverOn) {
+    try {
+      SOLVERS.set(id, await attachSolver(port, { llm: SOLVER_LLM }));
+    } catch (err) {
+      // watcher 起不来不挡开窗——只少自动解，人工照样过
+      console.error(`[solver] attach ${id} fail: ${err.message}`);
+    }
+  }
+
   const latest = loadStore();
   const target = latest.profiles[id];
   Object.assign(target, config, {
@@ -311,6 +328,7 @@ export async function stopProfile(id) {
   const result = await shutdown(record);
   closeRelay(id);
   closeInjector(id);
+  closeSolver(id);
 
   const latest = loadStore();
   const target = latest.profiles[id];
@@ -391,11 +409,24 @@ function closeInjector(id) {
 }
 
 /**
+ * 关掉某个 profile 的 solver 通道。
+ * @param {string} id
+ */
+function closeSolver(id) {
+  const solver = SOLVERS.get(id);
+  if (solver) {
+    try { solver.close(); } catch { /* 已经关了 */ }
+    SOLVERS.delete(id);
+  }
+}
+
+/**
  * 服务退出前收尾：关掉所有中继与注入通道。
  */
 export function closeAllRelays() {
   for (const id of [...RELAYS.keys()]) closeRelay(id);
   for (const id of [...INJECTORS.keys()]) closeInjector(id);
+  for (const id of [...SOLVERS.keys()]) closeSolver(id);
 }
 
 /**

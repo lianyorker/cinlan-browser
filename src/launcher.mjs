@@ -128,7 +128,10 @@ export async function launch({ id, args, port }) {
     detached: true,
     stdio: 'ignore',
     cwd: BROWSER_DIR,
-    windowsHide: true,
+    // windowsHide:true 会经 STARTUPINFO.wShowWindow 传给 Chromium——
+    // 主窗按 SW_HIDE 建成隐藏态，Windows 上指纹窗"看不见/白屏"的根治。
+    // chrome 是 GUI 子系统进程，本来就不会弹控制台窗，设 false 无副作用。
+    windowsHide: false,
   });
   child.unref();
 

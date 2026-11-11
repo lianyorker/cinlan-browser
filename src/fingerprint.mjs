@@ -52,6 +52,8 @@ export function normalizeProfile(input, existing) {
     proxy: input.proxy ?? existing?.proxy ?? null,
     startUrls: input.startUrls ?? existing?.startUrls ?? [],
     extraArgs: input.extraArgs ?? existing?.extraArgs ?? [],
+    // 人机校验 solver：null=跟全局 CB_SOLVER 默认，true/false=档级覆盖
+    solver: input.solver ?? existing?.solver ?? null,
     note: input.note ?? existing?.note ?? '',
   };
 }

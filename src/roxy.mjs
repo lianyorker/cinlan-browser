@@ -173,6 +173,9 @@ async function openProfile(meta, dirId, body) {
   // spoofOff 透传：需要完整 canvas 伪装的档可用 fingerInfo.spoofOff
   // 显式开启/调整；不设则走全局默认（canvas 关，防 workbuddy.ai 崩）。
   if (fi.spoofOff !== undefined) patch.spoofOff = fi.spoofOff;
+  // solver 透传：fingerInfo.solver=true/false 档级开关人机校验 watcher；
+  // 不设则跟全局 CB_SOLVER 默认。
+  if (fi.solver !== undefined) patch.solver = Boolean(fi.solver);
   // 屏按 seed 派生：同 seed 同屏、换 seed 换屏。screen 报完整分辨率，
   // 窗口=屏高-40（任务栏）——outer=avail 是最大化非全屏的自然几何。
   const sc = _WINDOW_SIZES[seed % _WINDOW_SIZES.length];
