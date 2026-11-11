@@ -265,6 +265,44 @@ WebRTC 的 STUN/UDP 天然绕开 `--proxy-server`——已默认追加
 
 ---
 
+## 窗内验证码 solver（reCAPTCHA）
+
+`src/solver.mjs` —— 每个窗口挂一个 CDP watcher：监控 iframe 树，发现
+reCAPTCHA anchor iframe 就自动点复选框，bframe 九宫格出题后截图送
+视觉 LLM 选格、真鼠标坐标点击、verify 提交。对页面完全被动，不开额外进程。
+
+```bash
+set CB_SOLVER=1                # 全局开关（默认关，opt-in）
+set CB_LLM_BASE=https://api.cinlan.online
+set CB_LLM_KEY=<key>           # 无默认，必须环境给
+set CB_LLM_MODEL=glm-5.3-flash
+set CB_SOLVER_SHOTS=1          # 留账：rounds.jsonl + results.jsonl（通过率）
+```
+
+单档覆盖：创建窗口时 `fingerInfo.solver=true/false`（roxy 同名字段透传）。
+无头档同样有效（CDP 路径不依赖渲染）。多档各自独立 solver 实例互不干扰。
+
+实测覆盖矩阵（2026-11-11，30+ 轮压测）：
+
+| 场景 | 行为 | 实测 |
+|---|---|---|
+| reCAPTCHA 九宫格 3×3/4×4 | anchor→截图→LLM 选→verify→判成 | ✅ solved |
+| 动态格 `dyn=true`（fade-in） | 每轮重截重选，不点 verify | ✅ 触发过，不断流 |
+| hCaptcha / Turnstile | v1 只 `detected` 记日志 | ✅ 落 manual |
+| 音频挑战 | 图格消失→emptyRounds→manual | ✅ 不挂，不虚空提交 |
+| 风控限速（anchor 不起题） | 重试 3 次→manual | ✅ |
+| 离屏坐标 | `y<-400` 拒发不虚空点 | ✅ |
+
+终局写 `results.jsonl`（solved/manual/error），中间轮写 `rounds.jsonl`
+（题目+picks+截图路径），都在 `data/solver-shots/`（gitignore）。
+
+已知边界：LLM 选错被 Google 判失败 → 新题或 manual；验证码 token
+是 Google 服务端签发的，本地没有"纯协议拿 token"的路，纯协议只能走
+付费解码服务（2captcha/CapSolver）。音频路线（切音频题→STT→填答案）
+是性价比最高的下一步，未接。
+
+---
+
 ## 目录结构
 
 ```
@@ -295,7 +333,8 @@ bin-backup/        上游原版二进制离线备份（不进 git，防官方下
 ```
 
 可用环境变量：`CB_PORT`（9410）、`CB_ROXY_PORT`（9411）、`CB_HOST`（127.0.0.1）、
-`CB_CHROME`（浏览器路径）、`CB_CDP_PORT_BASE`（9300）、`CB_DISABLE_SPOOFING`（canvas）。
+`CB_CHROME`（浏览器路径）、`CB_CDP_PORT_BASE`（9300）、`CB_DISABLE_SPOOFING`（canvas）、
+`CB_SOLVER`/`CB_LLM_BASE`/`CB_LLM_KEY`/`CB_LLM_MODEL`/`CB_SOLVER_SHOTS`（验证码 solver）。
 
 ---
 
