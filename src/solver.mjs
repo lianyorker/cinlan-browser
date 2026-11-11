@@ -583,6 +583,14 @@ export async function attachSolver(port, opts = {}) {
         log(`clicked ${n2} tiles`);
 
         if (gs.dynamic) { await sleep(1800); continue; }
+        // 中途被切语音/换题就没图格可提交——跳过 verify 让 emptyRounds 判兜底
+        const stillGrid = await evalInFrame(bfId,
+          'document.querySelectorAll(".rc-imageselect-tile").length > 0')
+          .catch(() => false);
+        if (!stillGrid) {
+          log('图格消失(切语音/换题)，跳过 verify');
+          continue;
+        }
         await sleep(600);
         await clickInFrame(bfId, '#recaptcha-verify-button');
         await sleep(2500);
