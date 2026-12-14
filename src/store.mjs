@@ -39,11 +39,19 @@ export function loadStore() {
 
 /**
  * 原子写入台账：先写 .tmp，再 rename 覆盖。
+ * 受限沙箱里 rename/二次打开会被拒（EPERM）——rename 失败就退回直写原文件。
  * @param {object} store 完整台账对象
  */
 export function saveStore(store) {
   ensureDir();
+  const body = `${JSON.stringify(store, null, 2)}\n`;
+  // 沙箱/受限环境：tmp+rename 与二次打开都会被拒（EPERM）。
+  // 先试原子写，失败退回直写原文件（丢原子性换可用性）。
   const tmp = `${STORE_FILE}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, 'utf8');
-  renameSync(tmp, STORE_FILE);
+  try {
+    writeFileSync(tmp, body, 'utf8');
+    renameSync(tmp, STORE_FILE);
+  } catch {
+    writeFileSync(STORE_FILE, body, 'utf8');
+  }
 }

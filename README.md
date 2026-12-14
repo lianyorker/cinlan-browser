@@ -208,8 +208,17 @@ POST /browser/clear_server_cache
 和 Roxy 一致。默认接受任意 `token` 头，传 `--token <值>` 可以强制校验。
 
 `fingerInfo` 扩展字段（本项目增强，真实 Roxy 不识别）：
-`{timezone, language, locale, geolocation}` —— `/browser/create` 或 `/browser/mdf`
-带上后，该档每次 open 都会做对应 CDP 注入，实现「代理 region ↔ 指纹地域」自动对齐。
+`{timezone, language, locale, geolocation, webrtc, pinFingerprint, randomFingerprint, spoofOff, solver}`
+—— `/browser/create` 或 `/browser/mdf` 带上后，该档每次 open 都会做对应注入/开关，
+实现「代理 region ↔ 指纹地域」自动对齐。
+
+**seed 钉档**：`/browser/create` 不传 `fingerInfo` 时默认 `{pinFingerprint:true}`——
+open 恒复用 create 时的 seed，同账号每次都是「同一台设备」。要每次 open
+换新设备（旧行为），显式传 `{randomFingerprint:true}` 或 `{pinFingerprint:false}`。
+
+**自检**：`GET /browser/selfcheck?dirId=` 返回运行档的全字段一致性审计——
+UA / CH-UA / navigator.platform / oscpu / WebGL masked+unmasked / 语音表 /
+设备列表 / canvas 哈希（跨 open 幂等性可比对），逐项 pass/fail。
 
 ---
 
@@ -225,6 +234,27 @@ POST /browser/clear_server_cache
 - Canvas、WebGL、Audio、字体、ClientRects
 - WebRTC、屏幕分辨率、插件列表
 - `navigator.webdriver` 恒为 false
+
+命令行给粒度不够的项（`--fingerprint` 无法按档定串），JS 注入补：
+
+- **WebGL GPU 串**：masked 恒真 Chrome 固定值（WebKit/WebKit WebGL），
+  unmasked 按「声明平台 + seed」从真机串池定选（Win→ANGLE D3D11 系，
+  macOS→ANGLE Metal，linux 留真）——软渲染主机漏 SwiftShader/llvmpipe
+  是「Linux 装 Windows」铁证，JS 层统一盖掉。
+- **navigator.platform / oscpu**：钉成声明平台，内核版本差异的确定性兜底。
+- **WebRTC 模式**（档级 `webrtc` 字段）：
+  - `disable`（默认）：网络层 flag 走全局 `CB_WEBRTC_MODE`，JS 层不伪造——165 生产链现状，不回归。
+  - `proxy`：flag 钉 `disable_non_proxied_udp`（真 UDP 物理不通），
+    JS 层伪造一组合理 ICE 候选——host=mDNS、srflx=open 时经代理探到的
+    真实出口 IP（探不到→mDNS-only，不编假 IP）。onicecandidate /
+    addEventListener / SDP / localDescription / getStats 三读法全自洽。
+    代价：媒体流不真通，检测页过得了但打不了电话。
+  - `local`：flag 恢复 `default`（真实接口全暴露，仅调试用，会漏真 IP）。
+- **`window.__cb_human`**：行为一致性工具（P2，轻量替代商用护城河）。
+  `pathTo(x,y)` 贝塞尔轨迹、`delays(n)` 按 seed 定 WPM 的击键间隔、
+  `scrollSteps(dy)` 滚轮分段——返回轨迹给 playwright 真输入层执行
+  （isTrusted=true）；`move/type/scroll` 走合成事件（isTrusted=false，
+  只够触发监听，别拿去过风控）。
 
 命令行表达不了的部分（实测 `--fingerprint-timezone` 是无效参数，时区恒等于系统时区），
 由 CDP 在页面脚本执行前注入：
@@ -260,8 +290,8 @@ Chromium 的 `--proxy-server` 不接受 userinfo（凭据会被丢掉，页面�
 浏览器连本地，中继替它向上游完成认证，之后双向转发。对调用方透明。
 
 启动前会先做 TCP 探活：代理端口连不上直接报 `代理不可达`，不浪费一次 launch。
-WebRTC 的 STUN/UDP 天然绕开 `--proxy-server`——已默认追加
-`--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 防真实出口 IP 泄露。
+WebRTC 的 STUN/UDP 天然绕开 `--proxy-server`——网络层 flag 按档生效
+（见上「WebRTC 模式」），默认 `CB_WEBRTC_MODE` 全局策略防真实出口 IP 泄露。
 
 ---
 
@@ -273,11 +303,25 @@ reCAPTCHA anchor iframe 就自动点复选框，bframe 九宫格出题后截图�
 
 ```bash
 set CB_SOLVER=1                # 全局开关（默认关，opt-in）
-set CB_LLM_BASE=https://api.cinlan.online
-set CB_LLM_KEY=<key>           # 无默认，必须环境给
+set CB_LLM_BASE=<OpenAI 兼容端点>   # 无内置默认，必须环境给
+set CB_LLM_KEY=<key>
 set CB_LLM_MODEL=glm-5.3-flash
 set CB_SOLVER_SHOTS=1          # 留账：rounds.jsonl + results.jsonl（通过率）
 ```
+
+**桥接 cinlan-solver 服务（可选，推荐）**：自行部署
+[cinlan-solver](https://github.com/lianyorker/cinlan-solver) 后，九宫格图片
+优先走它的本地管线（phash/kNN/YOLO-World 命中零成本，未命中走服务侧 LLM
+且结果自动落学习库，越用越准）；服务不可达时自动回落上面的 LLM 直连，
+功能无断层。
+
+```bash
+set CB_SOLVER_API=http://127.0.0.1:8890
+set CB_SOLVER_TOKEN=<solver 的 Bearer token>
+# 或 set CB_SOLVER_TOKEN_FILE=<cinlan-solver/data/.solver_token 路径>
+```
+
+不配 `CB_SOLVER_API` 时 browser 完全自包含，不依赖 cinlan-solver。
 
 单档覆盖：创建窗口时 `fingerInfo.solver=true/false`（roxy 同名字段透传）。
 无头档同样有效（CDP 路径不依赖渲染）。多档各自独立 solver 实例互不干扰。
@@ -334,7 +378,8 @@ bin-backup/        上游原版二进制离线备份（不进 git，防官方下
 
 可用环境变量：`CB_PORT`（9410）、`CB_ROXY_PORT`（9411）、`CB_HOST`（127.0.0.1）、
 `CB_CHROME`（浏览器路径）、`CB_CDP_PORT_BASE`（9300）、`CB_DISABLE_SPOOFING`（canvas）、
-`CB_SOLVER`/`CB_LLM_BASE`/`CB_LLM_KEY`/`CB_LLM_MODEL`/`CB_SOLVER_SHOTS`（验证码 solver）。
+`CB_SOLVER`/`CB_LLM_BASE`/`CB_LLM_KEY`/`CB_LLM_MODEL`/`CB_SOLVER_SHOTS`（验证码 solver）、
+`CB_SOLVER_API`/`CB_SOLVER_TOKEN`/`CB_SOLVER_TOKEN_FILE`（cinlan-solver 服务桥接，可选）。
 
 ---
 

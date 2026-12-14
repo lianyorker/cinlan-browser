@@ -10,7 +10,7 @@ import { attachOverrides, openUrls } from './cdp.mjs';
 import { attachSolver } from './solver.mjs';
 import { buildArgs, cdpOverrides, normalizeProfile, randomSeed } from './fingerprint.mjs';
 import { findFreePort, isAlive, launch, shutdown, userDataDirOf } from './launcher.mjs';
-import { needsRelay, parseProxy, probeProxy, startRelay } from './proxy.mjs';
+import { fetchViaProxy, needsRelay, parseProxy, probeProxy, startRelay } from './proxy.mjs';
 import { loadStore, saveStore } from './store.mjs';
 
 /** 每个 profile 的代理中继，只在内存里——进程退出就没了，下次启动重建。 */
@@ -34,7 +34,7 @@ const SOLVERS = new Map();
 const RESTART_KEYS = [
   'seed', 'platform', 'platformVersion', 'lang', 'timezone', 'locale',
   'geolocation', 'geolocationPermission', 'spoofOff', 'windowSize',
-  'headless', 'proxy', 'muted', 'extraArgs', 'solver',
+  'headless', 'proxy', 'muted', 'extraArgs', 'solver', 'webrtc',
 ];
 
 /**
@@ -247,6 +247,21 @@ export async function startProfile(id, overrides = {}) {
     proxyArg = relay.url;
   }
 
+  // WebRTC proxy 模式：起窗前经这条代理探一次出口 IP，伪造 srflx 候选
+  // 要用真出口地址（探测失败→null，注入脚本回退 mDNS-only，不编假 IP）。
+  // Node 侧自己握手（socks5 认证/HTTP CONNECT 都在 fetchViaProxy 内部），
+  // 不依赖浏览器，也不走中继。
+  let webrtcExitIp = null;
+  if (config.webrtc === 'proxy' && config.proxy) {
+    // ipinfo.io 对高频轮询限流狠（165 池出口实测 429），ipify 宽松，逐个试。
+    for (const ep of ['https://api.ipify.org?format=json', 'https://ipinfo.io/json']) {
+      try {
+        const info = await fetchViaProxy(config.proxy, ep, 6000);
+        if (info?.ip) { webrtcExitIp = info.ip; break; }
+      } catch { /* 这个 endpoint 不通就试下一个 */ }
+    }
+  }
+
   const args = buildArgs(config, {
     userDataDir: userDataDirOf(id),
     port,
@@ -265,11 +280,12 @@ export async function startProfile(id, overrides = {}) {
   }
 
   const inject = cdpOverrides(config);
+  inject.webrtcExitIp = webrtcExitIp;
   let injector = null;
   let injectError = null;
   let injectApplied = 0;
   if (inject.timezone || inject.locale || inject.geolocation ||
-      inject.screenSize) {
+      inject.screenSize || inject.webrtc === 'proxy') {
     try {
       injector = await attachOverrides(port, inject);
       injectApplied = injector.applied;
@@ -310,6 +326,7 @@ export async function startProfile(id, overrides = {}) {
     updatedAt: new Date().toISOString(),
     injectError,
     injectApplied,
+    webrtcExitIp,
   });
   saveStore(latest);
   return { ...target, open: true };

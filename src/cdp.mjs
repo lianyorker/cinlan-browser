@@ -561,14 +561,59 @@ export async function openUrls(port, urls) {
  * @param {object} overrides 覆盖项
  */
 /**
+ * WebGL GPU 串池：[unmasked vendor, unmasked renderer] 配对，Chrome 150
+ * 真机格式（ANGLE 逗号新版式）。Node 侧按 seed 定选，页面里纯常量。
+ * linux 不在表里——真实 linux 桌面 llvmpipe/SwiftShader 是常态，留真。
+ */
+const _GL_POOL = {
+  windows: [
+    ['Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (NVIDIA)', 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (Intel)', 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+    ['Google Inc. (AMD)', 'ANGLE (AMD, AMD Radeon RX 6600 XT Direct3D11 vs_5_0 ps_5_0, D3D11)'],
+  ],
+  macos: [
+    ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)'],
+    ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)'],
+    ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'],
+    ['Google Inc. (Apple)', 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)'],
+  ],
+};
+
+function _gpuPick(platform, seed) {
+  const pool = _GL_POOL[platform];
+  if (!pool) return null;
+  const [v, r] = pool[(seed >>> 0) % pool.length];
+  return { v, r };
+}
+
+/** navigator.platform / oscpu 的声明平台真值表（内核漏盖时的确定性兜底）。 */
+const _NAV_PLATFORM = {
+  windows: 'Win32', macos: 'MacIntel', linux: 'Linux x86_64',
+};
+const _NAV_OSCPU = {
+  windows: 'Windows NT 10.0; Win64; x64',
+  macos: 'Intel Mac OS X 10_15_7',
+  linux: 'Linux x86_64',
+};
+
+/**
  * 生成页面预注入脚本：screen 尺寸伪装 + 桌面媒体设备 + 语音表。
  *
  * screen.* 报窗口尺寸（windowSize）：内核伪装不盖 screen，xvfb 虚拟屏
  * （800x600）会泄真实值，还会造出「窗口比屏大」的几何矛盾。
  * 媒体设备/语音：服务器无声卡无 SAPI，裸奔空数组是 bot tell。
  */
-function _spoofScript(o) {
+export function _spoofScript(o) {
   const _um = _uadMeta(o);
+  // WebGL/平台串在 Node 侧按声明平台+seed 定选好再注——页面内零计算。
+  const _gpu = _gpuPick(o.platform, o.seed);
+  const _nav = {
+    platform: _NAV_PLATFORM[o.platform] || 'Win32',
+    oscpu: _NAV_OSCPU[o.platform] || 'Windows NT 10.0; Win64; x64',
+  };
   const parts = [];
   // 单块注入：种子化设备面 + toString 掩码 + 原型层 getter——
   // 伪装过的原生函数若被 Function.prototype.toString 读到 JS 源码
@@ -638,10 +683,34 @@ try {
     }catch(e){}
   }
 }catch(e){}
-// WebGL vendor/renderer 由内核 --fingerprint 按 seed 统一伪装（C++ 层，
-// 含 WEBGL_debug_renderer_info 扩展门控与能力参数一致性）。JS 层再覆盖
-// getParameter 只会和内核的 seed 派生 GPU + SwiftShader 实际能力矛盾，
-// 制造「GPU 字符串 vs 能力指纹」不一致——这里刻意不碰。
+// ———— navigator.platform / oscpu：钉成声明平台 ————
+// 内核 --fingerprint-platform 声称已盖；再钉一层消除版本差异风险——
+// Linux 真值漏出来会把声明 Windows 的档钉死成 UA/CH/platform/WebGL 四元矛盾。
+try{Object.defineProperty(Navigator.prototype,'platform',
+  {get:_gm('platform',${JSON.stringify(_nav.platform)})})}catch(e){}
+try{Object.defineProperty(Navigator.prototype,'oscpu',
+  {get:_gm('oscpu',${JSON.stringify(_nav.oscpu)})})}catch(e){}
+// ———— WebGL GPU 串：按声明平台+seed 定选真机串 ————
+// 内核的 seed 派生 GPU 在软渲染主机上不可靠（漏 SwiftShader/llvmpipe =
+// 声明平台矛盾铁证）。JS 层以声明平台为准统一盖 unmasked 双串与 masked
+// 固定串（真 Chrome masked 恒 WebKit/WebKit WebGL）；0x9245/0x9246 两个
+// pname 直接拦，经不经 WEBGL_debug_renderer_info 扩展路径都生效。
+// 能力参数（MAX_*）不动——swiftshader 上限与独显差距是已记残差，字符串先
+// 自洽；linux 档 _gpu=null 整块跳过留真。
+const _gpu=${JSON.stringify(_gpu)};
+if(_gpu){
+  const _pg=(P)=>{if(!P||!P.getParameter)return;
+    const _o=P.getParameter;
+    P.getParameter=_mg(function(p){
+      if(p===0x9246)return _gpu.r;
+      if(p===0x9245)return _gpu.v;
+      if(p===0x1F00)return 'WebKit';
+      if(p===0x1F01)return 'WebKit WebGL';
+      return _o.call(this,p);
+    },'getParameter');};
+  try{_pg(WebGLRenderingContext.prototype)}catch(e){}
+  try{_pg(WebGL2RenderingContext.prototype)}catch(e){}
+}
 // ———— cores/deviceMemory：刻意不碰 ————
 // 内核 --fingerprint 在 C++ 层按 seed 伪装 hardwareConcurrency，覆盖
 // page 和 worker 两个 world。JS 注入只到 page（addScriptToEvaluateOnNewDocument
@@ -928,6 +997,212 @@ try {
       for (let i = 0; i < a.length; i += 7) a[i] = _clamp(a[i] + _cdel(i));
     }, 'getByteTimeDomainData');
   }
+} catch(e){}
+// ———— WebRTC proxy 模式：伪造 ICE 候选 ————
+// 网络层 flag 仍是 disable_non_proxied_udp（真 UDP 物理不通），但页面
+// 探测 RTCPeerConnection 会拿到一组合理候选：host=seed 派生 mDNS，
+// srflx=open 时经代理探到的真实出口 IP（探不到 → mDNS-only，不编假 IP）。
+// 真实 icecandidate 事件不上送——addEventListener('icecandidate') 和
+// onicecandidate 都被收进伪造队列，setLocalDescription 后按真机时序发放
+//（host → srflx → null 收尾）。SDP/localDescription/getStats 同步改形，
+// 保证浏览器检测页（browserleaks 类）三种读法自洽。
+if (${o.webrtc === 'proxy' ? 'true' : 'false'}) {
+  try {
+    const _exitIp=${JSON.stringify(o.webrtcExitIp || null)};
+    const _mdns=_hx(8)+'-'+_hx(4)+'-'+_hx(4)+'-'+_hx(4)+'-'+_hx(12)+'.local';
+    const _port=()=>40000+Math.floor(_nx()*20000);
+    const _cands=[
+      'candidate:'+_hx(8)+' 1 udp 2122197247 '+_mdns+' '+_port()
+        +' typ host generation 0 network-id 1 network-cost 10',
+    ];
+    if (_exitIp) _cands.push(
+      'candidate:'+_hx(8)+' 1 udp 1685922687 '+_exitIp+' '+_port()
+        +' typ srflx raddr 0.0.0.0 rport 0 generation 0 network-id 1 network-cost 10');
+    const _fixSdp=(sdp)=>{
+      if (typeof sdp!=='string') return sdp;
+      let s=sdp.replace(/^a=candidate:.*\\r?\\n/gm,'')
+               .replace(/a=end-of-candidates\\r?\\n/g,'');
+      for (const c of _cands) s+='a='+c+'\\r\\n';
+      return s+'a=end-of-candidates\\r\\n';
+    };
+    const _rtcWrap=(pc)=>{
+      const st={ls:[],fired:false};
+      let _oi=null;
+      const _fire=()=>{
+        if (st.fired) return; st.fired=true;
+        let i=0;
+        const step=()=>{
+          let cand=null;
+          if (i<_cands.length) {
+            try { cand=new RTCIceCandidate({candidate:_cands[i],sdpMid:'0',sdpMLineIndex:0}); } catch(e){}
+          }
+          let ev=null;
+          try { ev=new RTCPeerConnectionIceEvent('icecandidate',{candidate:cand}); }
+          catch(e){ ev={candidate:cand}; }
+          if (_oi) { try{_oi.call(pc,ev)}catch(e){} }
+          for (const f of st.ls.slice()) { try{f.call(pc,ev)}catch(e){} }
+          i++;
+          if (i<=_cands.length) setTimeout(step,25+Math.floor(_nx()*80));
+        };
+        setTimeout(step,30+Math.floor(_nx()*120));
+      };
+      try { Object.defineProperty(pc,'onicecandidate',
+        {get:()=>_oi,set:(f)=>{_oi=f},configurable:true}); } catch(e){}
+      const _ael=pc.addEventListener.bind(pc);
+      pc.addEventListener=function(t,f,o){ if(t==='icecandidate'&&f){st.ls.push(f);return} return _ael(t,f,o); };
+      const _rel=pc.removeEventListener.bind(pc);
+      pc.removeEventListener=function(t,f,o){ if(t==='icecandidate'&&f){st.ls=st.ls.filter(x=>x!==f);return} return _rel(t,f,o); };
+      const _sld=pc.setLocalDescription.bind(pc);
+      pc.setLocalDescription=function(...a){ const r=_sld(...a); _fire(); return r; };
+      const _co=pc.createOffer.bind(pc);
+      pc.createOffer=function(...a){ return _co(...a).then(d=>new RTCSessionDescription({type:d.type,sdp:_fixSdp(d.sdp)})); };
+      const _ca=pc.createAnswer.bind(pc);
+      pc.createAnswer=function(...a){ return _ca(...a).then(d=>new RTCSessionDescription({type:d.type,sdp:_fixSdp(d.sdp)})); };
+      try {
+        const _ld=Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype,'localDescription');
+        if (_ld&&_ld.get) Object.defineProperty(pc,'localDescription',{
+          get:function(){ const d=_ld.get.call(this);
+            return d?new RTCSessionDescription({type:d.type,sdp:_fixSdp(d.sdp)}):d; }});
+      } catch(e){}
+      const _gs=pc.getStats.bind(pc);
+      pc.getStats=function(...a){ return _gs(...a).then(rep=>{
+        // RTCStatsReport 是只读 maplike——set/delete 会抛 TypeError。
+        // 复制到真 Map 再改形：forEach/get/has/size 语义一致，代价是
+        // instanceof RTCStatsReport 失败（探测页几乎不查这个）。
+        try {
+          const out=new Map();
+          rep.forEach((v,k)=>{
+            if(/^(local|remote)-candidate$|candidate-pair/.test(v&&v.type||'')) return;
+            out.set(k,v);
+          });
+          _cands.forEach((c,idx)=>{
+            const seg=c.split(' ');
+            out.set('cb-lc'+idx,{id:'cb-lc'+idx,timestamp:Date.now(),
+              type:'local-candidate',transportId:'ct0',isRemote:false,
+              networkType:'wifi',ip:seg[4],address:seg[4],
+              port:Number(seg[5])||0,protocol:'udp',
+              candidateType:seg[7]||'host',priority:Number(seg[3])||0,
+              foundation:seg[0].split(':')[1]});
+          });
+          out.set('cb-rc0',{id:'cb-rc0',timestamp:Date.now(),
+            type:'remote-candidate',transportId:'ct0',isRemote:true,
+            ip:_exitIp||'203.0.113.1',address:_exitIp||'203.0.113.1',
+            port:9,protocol:'udp',candidateType:'host',priority:1,
+            foundation:'0'});
+          out.set('cb-cp0',{id:'cb-cp0',timestamp:Date.now(),
+            type:'candidate-pair',transportId:'ct0',state:'succeeded',
+            nominated:true,localCandidateId:'cb-lc0',
+            remoteCandidateId:'cb-rc0',bytesSent:0,bytesReceived:0,
+            requestsSent:1,requestsReceived:1,responsesSent:1,
+            responsesReceived:1});
+          return out;
+        } catch(e){ return rep; }
+      });};
+      return pc;
+    };
+    const _RPC=window.RTCPeerConnection;
+    if (_RPC) {
+      const _NC=_mg(function RTCPeerConnection(...a){ return _rtcWrap(new _RPC(...a)); },'RTCPeerConnection');
+      _NC.prototype=_RPC.prototype;
+      window.RTCPeerConnection=_NC;
+      if (window.webkitRTCPeerConnection) window.webkitRTCPeerConnection=_NC;
+    }
+  } catch(e){}
+}
+// ———— __cb_human：行为一致性工具（商用护城河轻量替代） ————
+// 纯工具函数不做自动幽灵行为。pathTo/scrollSteps 返回轨迹给 playwright
+// 真输入层执行（isTrusted=true）；move/type/scroll 走合成事件
+//（isTrusted=false，只够触发监听，别拿去过风控）。轨迹参数全走 _nx
+// seed 流——同档同 open 同一套轨迹。
+try {
+  let _cx=(_ss?_ss.width:1280)/2,_cy=(_ss?_ss.height:800)/2;
+  const _sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+  const _bez=(x0,y0,x1,y1)=>{
+    const dx=x1-x0,dy=y1-y0;
+    return [x0+dx*(0.15+_nx()*0.25),y0+dy*(0.05+_nx()*0.35),
+            x0+dx*(0.55+_nx()*0.30),y0+dy*(0.50+_nx()*0.40)];
+  };
+  window.__cb_human={
+    pathTo(x,y,o){
+      o=o||{};
+      const x0=_cx,y0=_cy;
+      const dist=Math.hypot(x-x0,y-y0);
+      const n=o.steps||Math.max(15,Math.min(60,Math.round(dist/18)));
+      const[c1x,c1y,c2x,c2y]=_bez(x0,y0,x,y);
+      const pts=[];
+      for(let i=1;i<=n;i++){
+        const t=i/n,mt=1-t;
+        const px=mt*mt*mt*x0+3*mt*mt*t*c1x+3*mt*t*t*c2x+t*t*t*x;
+        const py=mt*mt*mt*y0+3*mt*mt*t*c1y+3*mt*t*t*c2y+t*t*t*y;
+        const jx=(i===n)?0:(_nx()-0.5)*1.6;
+        const jy=(i===n)?0:(_nx()-0.5)*1.6;
+        pts.push({x:Math.round(px+jx),y:Math.round(py+jy),
+          d:Math.round(4+_nx()*11+((t<0.15||t>0.85)?6:0))});
+      }
+      _cx=x;_cy=y;
+      return pts;
+    },
+    async move(x,y,o){
+      const pts=this.pathTo(x,y,o);
+      for(const p of pts){
+        const e={clientX:p.x,clientY:p.y,bubbles:true,composed:true};
+        try{document.dispatchEvent(new PointerEvent('pointermove',Object.assign({pointerType:'mouse'},e)))}catch(_){}
+        document.dispatchEvent(new MouseEvent('mousemove',e));
+        await _sleep(p.d);
+      }
+      return true;
+    },
+    delays(n,o){
+      o=o||{};
+      const wpm=o.wpm||(52+_nx()*36);
+      const base=60000/(wpm*5),out=[];
+      for(let i=0;i<n;i++)out.push(Math.round(base*(0.55+_nx()*0.9)+(_nx()<0.08?base*1.6:0)));
+      return out;
+    },
+    async type(el,text,o){
+      if(typeof el==='string')el=document.querySelector(el);
+      if(!el)return false;
+      text=String(text);
+      const ds=this.delays(text.length,o);
+      try{el.focus()}catch(e){}
+      for(let i=0;i<text.length;i++){
+        const ch=text[i];
+        for(const t of['keydown','keypress','keyup'])
+          el.dispatchEvent(new KeyboardEvent(t,{key:ch,bubbles:true}));
+        try{
+          const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement:HTMLInputElement;
+          const vd=Object.getOwnPropertyDescriptor(proto.prototype,'value');
+          if(vd&&vd.set){
+            vd.set.call(el,(el.value||'')+ch);
+            el.dispatchEvent(new InputEvent('input',{data:ch,inputType:'insertText',bubbles:true}));
+          }
+        }catch(e){}
+        await _sleep(ds[i]);
+      }
+      return true;
+    },
+    scrollSteps(dy,o){
+      o=o||{};
+      const n=o.steps||Math.max(6,Math.min(14,Math.round(Math.abs(dy)/90)));
+      const seg=[];let acc=0;
+      for(let i=0;i<n;i++){
+        const t=(i+1)/n,ease=1-Math.pow(1-t,2);
+        const target=Math.round(dy*ease);
+        seg.push({dy:target-acc,d:Math.round(30+_nx()*70)});
+        acc=target;
+      }
+      return seg;
+    },
+    async scroll(el,dy,o){
+      el=el||document.scrollingElement||document.documentElement;
+      for(const s of this.scrollSteps(dy,o)){
+        try{el.dispatchEvent(new WheelEvent('wheel',{deltaY:s.dy,bubbles:true}))}catch(e){}
+        try{el.scrollBy({top:s.dy,behavior:'instant'})}catch(e){try{el.scrollTop+=s.dy}catch(_){}}
+        await _sleep(s.d);
+      }
+      return true;
+    },
+  };
 } catch(e){}
 }`);
   return parts.join('\n');

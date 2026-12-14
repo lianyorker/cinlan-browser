@@ -10,6 +10,15 @@ import { WEBRTC_MODE } from './config.mjs';
 export const PLATFORMS = ['windows', 'linux', 'macos'];
 
 /**
+ * per-profile WebRTC 策略：
+ *   disable - 现状：网络层 flag 走全局 WEBRTC_MODE，真 UDP 按全局策略处理
+ *   proxy   - flag 钉死 disable_non_proxied_udp（真 UDP 物理不通），
+ *             JS 层伪造一组合理 ICE 候选：host=mDNS、srflx=代理出口 IP
+ *   local   - flag 恢复 default（真实接口全暴露，仅调试用，会漏真 IP）
+ */
+export const WEBRTC_MODES = ['disable', 'proxy', 'local'];
+
+/**
  * 校验并补全一个 profile 的指纹配置。
  *
  * 种子一旦定下就不该变——同一个账号每次启动都是新设备，比不伪装更容易被识别。
@@ -54,8 +63,18 @@ export function normalizeProfile(input, existing) {
     extraArgs: input.extraArgs ?? existing?.extraArgs ?? [],
     // 人机校验 solver：null=跟全局 CB_SOLVER 默认，true/false=档级覆盖
     solver: input.solver ?? existing?.solver ?? null,
+    // WebRTC 策略：默认 disable——165 生产注册链不回归
+    webrtc: _webrtcMode(input.webrtc ?? existing?.webrtc ?? 'disable'),
     note: input.note ?? existing?.note ?? '',
   };
+}
+
+function _webrtcMode(v) {
+  const m = String(v || 'disable').toLowerCase();
+  if (!WEBRTC_MODES.includes(m)) {
+    throw new Error(`webrtc 只能是 ${WEBRTC_MODES.join(' / ')}`);
+  }
+  return m;
 }
 
 /** 生成一个 32 位正整数种子。 */
@@ -112,7 +131,7 @@ export function buildArgs(profile, runtime) {
     //   disable_non_proxied_udp  - 旧模式，彻底禁 UDP（安全但明显）
     //   default_public_interface_only - 推荐，只出公网 IP（需代理支持 UDP）
     //   default_public_and_private_interfaces - 兼容模式
-    `--force-webrtc-ip-handling-policy=${WEBRTC_MODE}`,
+    `--force-webrtc-ip-handling-policy=${_webrtcFlag(profile)}`,
     // QUIC/HTTP3 走 UDP 443，穿不过 TCP 代理——Chromium 理论上对代理目标自动
     // 退 TCP，但显式禁掉等于把「绕开代理直连 UDP」这条缝焊死（同理 WebRTC）。
     '--disable-quic',
@@ -176,6 +195,17 @@ export function buildArgs(profile, runtime) {
 }
 
 /**
+ * 档级 WebRTC flag：proxy 模式钉 disable_non_proxied_udp（伪造候选
+ * 只骗指纹采集，媒体流不真通）；local 恢复 default（会漏真 IP，
+ * 文档级危险口子）；disable 走全局 WEBRTC_MODE——现状不动。
+ */
+function _webrtcFlag(profile) {
+  if (profile.webrtc === 'proxy') return 'disable_non_proxied_udp';
+  if (profile.webrtc === 'local') return 'default';
+  return WEBRTC_MODE;
+}
+
+/**
  * 需要 CDP 注入的覆盖项。
  *
  * 命令行给不了时区与地理位置（实测 --fingerprint-timezone 是无效参数，
@@ -209,6 +239,10 @@ export function cdpOverrides(profile) {
     // 页面世界运行，全域可用——全档同一张真 canvas 是最大的批量关联面。
     behaviorSpoof: process.env.CB_BEHAVIOR_SPOOF === '1',
     canvasSpoof: process.env.CB_CANVAS_SPOOF !== '0',
+    // WebRTC JS 层伪造只在 proxy 模式启用；exitIp 由 startProfile
+    // 经代理探出后塞进来，探不到就是 null（注入脚本回退 mDNS-only）。
+    webrtc: profile.webrtc || 'disable',
+    webrtcExitIp: null,
   };
 }
 

@@ -20,11 +20,12 @@ export const BROWSER_DIR = join(ROOT, 'browser');
 export const CHROME_EXE = process.env.CB_CHROME
   || join(BROWSER_DIR, process.platform === 'win32' ? 'chrome.exe' : 'chrome');
 
-/** 每个 profile 的 user-data-dir 根目录。 */
-export const PROFILES_DIR = join(ROOT, 'profiles');
+/** 每个 profile 的 user-data-dir 根目录。CB_PROFILES_DIR 可重定向（沙箱/受限环境）。 */
+export const PROFILES_DIR = process.env.CB_PROFILES_DIR
+  || join(ROOT, 'profiles');
 
-/** 配置与运行状态（profiles.json 等）。 */
-export const DATA_DIR = join(ROOT, 'data');
+/** 配置与运行状态（profiles.json 等）。CB_DATA_DIR 可重定向。 */
+export const DATA_DIR = process.env.CB_DATA_DIR || join(ROOT, 'data');
 
 /** profile 台账文件。 */
 export const STORE_FILE = join(DATA_DIR, 'profiles.json');
@@ -79,11 +80,28 @@ export const CANVAS_SPOOF = process.env.CB_CANVAS_SPOOF !== '0';
  */
 export const SOLVER_DEFAULT = process.env.CB_SOLVER === '1';
 
-/** solver 的 LLM 视觉端点（与 cinlan-solver/google_captcha 同默认）。 */
+/** solver 的 LLM 视觉端点（OpenAI 兼容）。
+ *   无内置默认——CB_LLM_BASE/CB_LLM_KEY 必须自行配置，
+ *   九宫格视觉题才有解；不配也能跑，遇到图片挑战转人工兜底。 */
 export const SOLVER_LLM = {
-  base: (process.env.CB_LLM_BASE || 'https://api.cinlan.online').replace(/\/+$/, ''),
+  base: (process.env.CB_LLM_BASE || '').replace(/\/+$/, ''),
   key: process.env.CB_LLM_KEY || '',
   model: process.env.CB_LLM_MODEL || 'glm-5.3-flash',
+};
+
+/**
+ * cinlan-solver 服务桥接（可选）。
+ *   配了 CB_SOLVER_API 后，九宫格图片优先送 cinlan-solver 的
+ *   /v1/solve（type=grid）——本地 phash/kNN/YOLO 命中免 LLM 费用，
+ *   未命中走 solver 侧 LLM 且结果自动落学习库，越用越准。
+ *   服务不可达/超时时自动回落到 SOLVER_LLM 直连，功能无断层。
+ *   token 二选一：CB_SOLVER_TOKEN 直配，或 CB_SOLVER_TOKEN_FILE 指向
+ *   cinlan-solver 数据目录的 .solver_token 文件（同机部署读文件最省事）。
+ */
+export const SOLVER_API = {
+  base: (process.env.CB_SOLVER_API || '').replace(/\/+$/, ''),
+  token: process.env.CB_SOLVER_TOKEN || '',
+  tokenFile: process.env.CB_SOLVER_TOKEN_FILE || '',
 };
 
 /** 调试端口分配区间起点。 */

@@ -16,11 +16,11 @@
  *         消失判过关。hcaptcha/turnstile v1 只 detect + 记日志。
  */
 
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { browserWsUrl } from './cdp.mjs';
-import { DATA_DIR } from './config.mjs';
+import { DATA_DIR, SOLVER_API } from './config.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jitter = (n) => (Math.random() - 0.5) * 2 * n;
@@ -140,6 +140,7 @@ export async function attachSolver(port, opts = {}) {
   const scopes = new Map();   // page sessionId → {frames:Map, ctxs:Map}
   const oopif = new Map();    // iframe sessionId → {targetId,url}
   let busy = false;
+  let pendingAnchor = null;  // busy 时先挂起的 anchor，解环结束重放
   let stopped = false;
   let lastShot = '';          // gridShot 当轮落盘文件名（供 rounds.jsonl）
   const done = new Set();     // 已进解环的 frameId / 已记日志的厂商
@@ -351,26 +352,35 @@ export async function attachSolver(port, opts = {}) {
   };
 
   /** bframe 九宫格截图：截可见挑战弹窗那枚 iframe 元素（和点击同一套
-   *  坐标，已验证落格准确）；scale=2 放大分辨率喂 LLM，兜底全屏。 */
-  const gridShot = async (frameId) => {
+   *  坐标，已验证落格准确）；scale=1.5 放大分辨率喂视觉模型，兜底全屏。
+   *  传 tableRect（frame 内坐标）时裁到表格区——cinlan-solver 本地管线
+   *  按 rows×cols 等分切片，图必须精确对齐网格才判得准。 */
+  const gridShot = async (frameId, tableRect = null) => {
     let clip = null;
     try {
       const h0 = frameHandle(frameId);
       const fe0 = h0?.scope?.frames.get(frameId);
       const url = fe0?.el || fe0?.url || '';
       const frag = _kind(url)?.frag || 'bframe';
-      const parentId = h0?.scope?.frames.get(frameId)?.parentId;
       const direct = await iframeElInScopes(frag, url);
       if (direct?.rect?.w > 10) {
         clip = {
           x: direct.rect.x, y: direct.rect.y,
-          width: direct.rect.w, height: direct.rect.h, scale: 2,
+          width: direct.rect.w, height: direct.rect.h, scale: 1.5,
         };
+        if (tableRect?.w > 10) {
+          clip = {
+            x: direct.rect.x + tableRect.x,
+            y: direct.rect.y + tableRect.y,
+            width: tableRect.w, height: tableRect.h, scale: 1.5,
+          };
+        }
       }
     } catch { /* 截全屏兜底 */ }
     const h = frameHandle(frameId);
     const pageSid = h?.sid || [...scopes.keys()][0];
-    const params = { format: 'png' };
+    // ~300KB 的图会被上游静默丢弃（"no image attached"），控制到 ~100KB
+    const params = { format: 'jpeg', quality: 65 };
     if (clip) params.clip = clip;
     const r = await send('Page.captureScreenshot', params, pageSid)
       .catch(() => null);
@@ -379,12 +389,73 @@ export async function attachSolver(port, opts = {}) {
       try {
         const dir = join(DATA_DIR, 'solver-shots');
         mkdirSync(dir, { recursive: true });
-        lastShot = `${Date.now()}.png`;
+        lastShot = `${Date.now()}.jpg`;
         writeFileSync(
           join(dir, lastShot), Buffer.from(r.data, 'base64'));
       } catch { /* 落盘失败不挡解环 */ }
     }
     return r?.data || null;
+  };
+
+  /** cinlan-solver 服务 token：env 直配优先，其次 token 文件。 */
+  const solverApiToken = () => {
+    if (SOLVER_API.token) return SOLVER_API.token;
+    if (SOLVER_API.tokenFile) {
+      try { return readFileSync(SOLVER_API.tokenFile, 'utf8').trim(); }
+      catch { return ''; }
+    }
+    return '';
+  };
+
+  /** 九宫格优先送 cinlan-solver 服务（本地 phash/kNN/YOLO 命中免 LLM，
+   *  未命中走服务侧 LLM 且结果落学习库）。返回 1-based 格号数组；
+   *  空数组=服务判定无匹配（有效答案）；null=桥不可用/失败，调用方
+   *  回落直连 LLM。 */
+  const solverApiPicks = async (pngB64, question, n) => {
+    if (!SOLVER_API.base) return null;
+    const token = solverApiToken();
+    if (!token) { log('solver-api 无 token（CB_SOLVER_TOKEN/-_FILE），跳过'); return null; }
+    const headers = {
+      'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json',
+    };
+    try {
+      const res = await fetch(`${SOLVER_API.base}/v1/solve`, {
+        method: 'POST', headers,
+        body: JSON.stringify({
+          type: 'grid', images: [pngB64], prompt: question,
+          grid: { rows: n, cols: n },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const r = await res.json();
+      const taskId = r?.taskId;
+      if (!taskId) {
+        log(`solver-api submit 失败: ${JSON.stringify(r).slice(0, 120)}`);
+        return null;
+      }
+      for (let i = 0; i < 50; i += 1) {
+        await sleep(1500);
+        const rr = await (await fetch(
+          `${SOLVER_API.base}/v1/result?id=${taskId}`,
+          { headers, signal: AbortSignal.timeout(8000) })).json();
+        if (rr?.status === 'ready') {
+          // solution.cells 是 0-based，browser 点击层吃 1-based
+          const cells = (rr.solution?.cells || [])
+            .map((c) => c + 1).filter((c) => c >= 1 && c <= n * n);
+          log(`solver-api(${rr.engine || '?'}) -> ${JSON.stringify(cells)}`);
+          return cells;
+        }
+        if (rr?.errorId) {
+          log(`solver-api 失败: ${(rr.errorDescription || '').slice(0, 100)}`);
+          return null;
+        }
+      }
+      log('solver-api 轮询超时，回落 LLM');
+      return null;
+    } catch (err) {
+      log(`solver-api err: ${err.message}（回落 LLM）`);
+      return null;
+    }
   };
 
   const llmPicks = async (pngB64, question, n) => {
@@ -398,9 +469,9 @@ export async function attachSolver(port, opts = {}) {
           + 'Reply ONLY a JSON array of cell numbers that match, e.g. [1,4,7]. '
           + 'If none match, reply [].' },
         { type: 'image_url', image_url: {
-          url: `data:image/png;base64,${pngB64}` } },
+          url: `data:image/jpeg;base64,${pngB64}` } },
       ] }],
-      max_tokens: 100,
+      max_tokens: 1500,  // reasoning 模型会先吃思考预算，留足空间给答案
     });
     try {
       const res = await fetch(`${llm.base}/v1/chat/completions`, {
@@ -410,10 +481,16 @@ export async function attachSolver(port, opts = {}) {
           'Content-Type': 'application/json',
         },
         body,
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(90000),
       });
       const r = await res.json();
       const text = r?.choices?.[0]?.message?.content || '';
+      if (!text) {
+        log(`llm 空回复 finish=${r?.choices?.[0]?.finish_reason} `
+          + `err=${JSON.stringify(r?.error || null).slice(0, 120)}`);
+      } else {
+        log(`llm -> ${text.slice(0, 120)}`);
+      }
       const m = /\[[\d,\s]*\]/.exec(text);
       if (!m) return [];
       return JSON.parse(m[0])
@@ -557,9 +634,13 @@ export async function attachSolver(port, opts = {}) {
         rd += 1;
         log(`grid rd${rd} q=${JSON.stringify(gs.question.slice(0, 60))} `
           + `n=${gs.n} tiles=${gs.tile_count} dyn=${gs.dynamic}`);
-        const png = await gridShot(bfId);
-        const idx = png ? await llmPicks(png, gs.question, gs.n) : [];
-        log(`llm picks: ${JSON.stringify(idx)}`);
+        const png = await gridShot(bfId, gs.table_rect);
+        let idx = [];
+        if (png) {
+          idx = await solverApiPicks(png, gs.question, gs.n)
+            ?? await llmPicks(png, gs.question, gs.n);
+        }
+        log(`picks: ${JSON.stringify(idx)}`);
         recordRound({
           q: gs.question, n: gs.n, tiles: gs.tile_count,
           picks: idx, shot: lastShot || null,
@@ -612,6 +693,12 @@ export async function attachSolver(port, opts = {}) {
       } catch { mark('error', err.message); }
     } finally {
       busy = false;
+      // 上个解环期间来过的 anchor 重放进解——不丢题
+      if (pendingAnchor) {
+        const p = pendingAnchor;
+        pendingAnchor = null;
+        onFrameUrl(p.frameId, p.url);
+      }
     }
   };
 
@@ -620,6 +707,7 @@ export async function attachSolver(port, opts = {}) {
     const k = _kind(url || '');
     if (!k || done.has(frameId)) return;
     if (k.frag === 'anchor') {
+      if (busy) { pendingAnchor = { frameId, url }; return; }
       done.add(frameId);
       status.vendor = 'recaptcha';
       log(`anchor fid=${frameId.slice(0, 8)} 进解环`);

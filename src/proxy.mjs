@@ -6,6 +6,7 @@
  * 浏览器连本地，本地替它向上游完成认证，之后双向转发。
  */
 import net from 'node:net';
+import tls from 'node:tls';
 
 /**
  * 解析代理 URL。
@@ -87,9 +88,11 @@ function handleSocks(client, up) {
 
     client.once('data', (request) => {
       if (request[0] !== 0x05) return client.destroy();
-      const upstream = net.connect(up.port, up.host, () => {
-        upstream.on('error', () => { client.destroy(); upstream.destroy(); });
-
+      const upstream = net.connect(up.port, up.host);
+      // 连接期错误（DNS/超时/被拒）发生在 connect 回调之前，
+      // 必须同步挂监听，否则 unhandled 'error' 会把整个进程带崩。
+      upstream.once('error', () => { client.destroy(); upstream.destroy(); });
+      upstream.once('connect', () => {
         // 只提供「用户名密码」一种认证方式
         upstream.write(Buffer.from([0x05, 0x01, 0x02]));
         upstream.once('data', (method) => {
@@ -148,8 +151,9 @@ function handleHttp(client, up) {
       ]);
     }
 
-    const upstream = net.connect(up.port, up.host, () => {
-      upstream.on('error', () => { client.destroy(); upstream.destroy(); });
+    const upstream = net.connect(up.port, up.host);
+    upstream.once('error', () => { client.destroy(); upstream.destroy(); });
+    upstream.once('connect', () => {
       const auth = Buffer.from(`${up.username}:${up.password}`).toString('base64');
       upstream.write(
         `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n` +
@@ -195,5 +199,189 @@ export function probeProxy(proxyUrl, timeoutMs = 5000) {
     sock.once('connect', () => done(true));
     sock.once('timeout', () => done(false));
     sock.once('error', () => done(false));
+  });
+}
+
+/**
+ * 经代理拉一个 HTTPS JSON。
+ *
+ * 浏览器还没起来时查「这条代理出口 IP 是什么」用——WebRTC proxy 模式
+ * 的 srflx 候选要填真实出口 IP，只能在 open 时经代理探一次。
+ * 不在浏览器里 fetch：about:blank 的 Origin=null，目标站不发 CORS 头就拉不到。
+ * socks5 用 ATYP=3 域名形式 CONNECT（远端解析，不把目标域名交本机 DNS）。
+ *
+ * @param {string} proxyUrl 代理 URL（可带认证）
+ * @param {string} targetUrl https:// 目标
+ * @param {number} [timeoutMs] 全程上限
+ * @returns {Promise<object>} 解析后的 JSON body
+ */
+export function fetchViaProxy(proxyUrl, targetUrl, timeoutMs = 8000) {
+  const up = parseProxy(proxyUrl);
+  const t = new URL(targetUrl);
+  if (t.protocol !== 'https:') throw new Error('fetchViaProxy 只支持 https 目标');
+  const host = t.hostname;
+  const port = Number(t.port) || 443;
+  const isSocks = up.protocol.startsWith('socks');
+  const deadline = Date.now() + timeoutMs;
+  const remain = () => Math.max(500, deadline - Date.now());
+
+  return new Promise((resolve, reject) => {
+    let sock = net.connect(up.port, up.host);
+    let settled = false;
+    const fail = (e) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch { /* 已毁 */ }
+      reject(e instanceof Error ? e : new Error(String(e)));
+    };
+    const timer = setTimeout(() => fail(new Error('经代理请求超时')), timeoutMs);
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { sock.destroy(); } catch { /* 已毁 */ }
+      resolve(val);
+    };
+    sock.once('error', fail);
+
+    /** 收一个分块：等攒够 n 字节交给 cb；多收的字节存 pending 留到下次。 */
+    let pending = Buffer.alloc(0);
+    const collect = (n, cb) => {
+      if (pending.length >= n) {
+        const out = pending.subarray(0, n);
+        pending = pending.subarray(n);
+        return cb(out);
+      }
+      const onData = (chunk) => {
+        pending = Buffer.concat([pending, chunk]);
+        if (pending.length >= n) {
+          off();
+          const out = pending.subarray(0, n);
+          pending = pending.subarray(n);
+          cb(out);
+        }
+      };
+      const onErr = () => { off(); fail(new Error('代理连接中断')); };
+      const onClose = () => { off(); fail(new Error('代理连接被关闭')); };
+      const off = () => {
+        sock.off('data', onData);
+        sock.off('error', onErr);
+        sock.off('close', onClose);
+      };
+      sock.on('data', onData);
+      sock.once('error', onErr);
+      sock.once('close', onClose);
+    };
+
+    /** 把已建立的 TCP 通道升级成 TLS 并发 GET，解析响应 JSON。 */
+    const httpGet = () => {
+      const secure = tls.connect({ socket: sock, servername: host });
+      sock = secure; // fail/done 统一指到 TLS 套接字
+      secure.setTimeout(remain());
+      secure.once('timeout', () => fail(new Error('TLS 握手超时')));
+      secure.once('error', fail);
+      secure.once('secureConnect', () => {
+        secure.write(
+          `GET ${t.pathname || '/'}${t.search} HTTP/1.1\r\n`
+          + `Host: ${host}\r\nAccept: application/json\r\n`
+          + 'User-Agent: cinlan-browser/1.0\r\nConnection: close\r\n\r\n');
+      });
+      let raw = Buffer.alloc(0);
+      secure.on('data', (c) => { raw = Buffer.concat([raw, c]); });
+      secure.once('close', () => {
+        try {
+          const text = raw.toString('latin1');
+          const sep = text.indexOf('\r\n\r\n');
+          if (sep === -1) return fail(new Error('代理上游响应不完整'));
+          const head = text.slice(0, sep);
+          let body = text.slice(sep + 4);
+          if (!/HTTP\/1\.[01]\s+2\d\d/.test(head.split('\r\n')[0] || '')) {
+            return fail(new Error(`上游拒绝: ${head.split('\r\n')[0]}`));
+          }
+          if (/transfer-encoding:\s*chunked/i.test(head)) {
+            let out = '';
+            let rest = body;
+            for (;;) {
+              const eol = rest.indexOf('\r\n');
+              const size = parseInt(rest.slice(0, eol), 16);
+              if (!size) break;
+              out += rest.slice(eol + 2, eol + 2 + size);
+              rest = rest.slice(eol + 2 + size + 2);
+            }
+            body = out;
+          }
+          done(JSON.parse(body));
+        } catch (e) {
+          fail(e);
+        }
+      });
+    };
+
+    sock.once('connect', () => {
+      if (isSocks) {
+        // greeting：无认证只给 0x00，有凭据给 0x02
+        sock.write(Buffer.from(up.hasAuth ? [5, 1, 2] : [5, 1, 0]));
+        collect(2, (method) => {
+          if (method[0] !== 5) return fail(new Error('不是 socks5 代理'));
+          if (method[1] === 2) {
+            const u = Buffer.from(up.username);
+            const p = Buffer.from(up.password);
+            sock.write(Buffer.concat([
+              Buffer.from([1, u.length]), u, Buffer.from([p.length]), p]));
+            collect(2, (authRes) => {
+              if (authRes[1] !== 0) return fail(new Error('socks5 认证失败'));
+              socksRequest();
+            });
+          } else if (method[1] === 0) {
+            socksRequest();
+          } else {
+            fail(new Error(`socks5 代理不认给的认证方式: ${method[1]}`));
+          }
+        });
+        const socksRequest = () => {
+          const hn = Buffer.from(host);
+          sock.write(Buffer.concat([
+            Buffer.from([5, 1, 0, 3, hn.length]), hn,
+            Buffer.from([port >> 8, port & 0xff]),
+          ]));
+          // 应答：ver rep rsv atyp ...，先读 4 字节头再按 atyp 读余量
+          collect(4, (rep4) => {
+            if (rep4[1] !== 0) return fail(new Error(`socks5 CONNECT 被拒: rep=${rep4[1]}`));
+            const more = rep4[3] === 1 ? 4 : rep4[3] === 4 ? 16 : null;
+            if (rep4[3] === 3) {
+              collect(1, (l) => collect(l[0] + 2, () => httpGet()));
+            } else if (more) {
+              collect(more + 2, () => httpGet());
+            } else {
+              fail(new Error(`socks5 应答 ATYP 未知: ${rep4[3]}`));
+            }
+          });
+        };
+      } else {
+        // http/https 代理：CONNECT 建隧道，带认证补 Proxy-Authorization
+        const auth = up.hasAuth
+          ? `Proxy-Authorization: Basic ${Buffer.from(`${up.username}:${up.password}`).toString('base64')}\r\n`
+          : '';
+        sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n${auth}\r\n`);
+        collectHeaders();
+      }
+    });
+
+    /** HTTP 代理应答：读到 \r\n\r\n 为止，200 就升级 TLS。 */
+    const collectHeaders = () => {
+      let buf = Buffer.alloc(0);
+      const onData = (c) => {
+        buf = Buffer.concat([buf, c]);
+        const s = buf.toString('latin1');
+        if (s.includes('\r\n\r\n')) {
+          sock.off('data', onData);
+          const line = s.split('\r\n')[0];
+          if (!/\s200\s/.test(line)) return fail(new Error(`代理 CONNECT 失败: ${line}`));
+          httpGet();
+        }
+      };
+      sock.on('data', onData);
+      sock.once('close', () => { sock.off('data', onData); fail(new Error('代理关闭连接')); });
+    };
   });
 }

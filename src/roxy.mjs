@@ -154,7 +154,14 @@ async function openProfile(meta, dirId, body) {
   const profile = store.profiles[dirId];
   if (!profile) throw new Error('Profile does not exist');
 
-  const wantRandom = metaRow.fingerInfo?.randomFingerprint !== false;
+  // pinFingerprint（roxy create 默认 true）与 randomFingerprint 的优先级：
+  // 显式 randomFingerprint:true → 每次 open 换新 seed（旧行为，向后兼容）；
+  // 显式 pinFingerprint:false → 同上。其余（pinFingerprint:true /
+  // randomFingerprint:false / 两者都没写）→ 钉档，open 恒复用 create 的
+  // seed——需要重复登录的账号不再「每次 open 都是新设备」。
+  const fi0 = metaRow.fingerInfo || {};
+  const wantRandom = fi0.randomFingerprint === true
+    || fi0.pinFingerprint === false;
   const seed = wantRandom || !profile.seed ? api.newSeed() : profile.seed;
   const proxy = buildProxyUrl(metaRow.proxyInfo);
 
@@ -166,6 +173,7 @@ async function openProfile(meta, dirId, body) {
   };
   // fingerInfo 扩展字段（本项目增强，真实 Roxy 没有）→ CDP 注入项
   const fi = metaRow.fingerInfo || {};
+  if (fi.webrtc !== undefined) patch.webrtc = fi.webrtc;
   if (fi.timezone) patch.timezone = fi.timezone;
   if (fi.language) patch.lang = fi.language;
   if (fi.locale) patch.locale = fi.locale;
@@ -216,7 +224,12 @@ async function clearLocalCache(dirIds) {
       // 本来就没开
     }
     const dir = api.profilesDir + `/${dirId}`;
-    for (const sub of ['Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', 'DawnCache']) {
+    // Chromium 缓存在 Default/ 子目录——原清单删的是根目录下不存在的路径，
+    // 等于一直没清到（2026-11-24 磁盘爆盘时实锤）。
+    for (const sub of ['Default/Cache', 'Default/Code Cache', 'Default/GPUCache',
+                       'Default/DawnWebGPUCache', 'Default/DawnGraphiteCache',
+                       'GPUPersistentCache', 'GraphiteDawnCache',
+                       'GrShaderCache', 'ShaderCache']) {
       const target = join(dir, sub);
       try {
         if (existsSync(target)) rmSync(target, { recursive: true, force: true });
@@ -252,22 +265,68 @@ async function selfcheck(meta, dirId) {
     const r = { url: location.href };
     r.ua = navigator.userAgent;
     r.platform = navigator.platform;
+    r.oscpu = navigator.oscpu || null;
     r.webdriver = navigator.webdriver === true;
     r.language = navigator.language;
     r.languages = navigator.languages ? [...navigator.languages] : [];
+    r.uaDataPlatform = navigator.userAgentData
+      ? navigator.userAgentData.platform : null;
+    try {
+      const hev = await navigator.userAgentData
+        .getHighEntropyValues(['platformVersion', 'uaFullVersion']);
+      r.uaDataPlatformVersion = hev.platformVersion;
+      r.uaDataFullVersion = hev.uaFullVersion;
+    } catch { r.uaDataPlatformVersion = null; }
     r.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    r.locale = Intl.DateTimeFormat().resolvedOptions().locale;
+    r.dpr = window.devicePixelRatio;
     r.screen = { w: screen.width, h: screen.height,
                  aw: screen.availWidth, ah: screen.availHeight,
                  ow: window.outerWidth, oh: window.outerHeight };
     r.cores = navigator.hardwareConcurrency;
     r.mem = navigator.deviceMemory;
     r.plugins = navigator.plugins ? navigator.plugins.length : 0;
-    r.voices = window.speechSynthesis
-      ? speechSynthesis.getVoices().length : -1;
+    const _vo = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+    r.voices = _vo.length;
+    r.voiceLangs = _vo.map((v) => v.lang);
     try {
-      r.devices = navigator.mediaDevices
-        ? (await navigator.mediaDevices.enumerateDevices()).length : -1;
-    } catch { r.devices = -1; }
+      const _dev = navigator.mediaDevices
+        ? await navigator.mediaDevices.enumerateDevices() : [];
+      r.devices = _dev.length;
+      r.deviceKinds = _dev.map((d) => d.kind);
+    } catch { r.devices = -1; r.deviceKinds = []; }
+    // WebGL masked/unmasked 双串：SwiftShader/llvmpipe 漏出来就是
+    // 「Linux 宿主假装 Windows」的铁证，自检必须抓到。
+    try {
+      const cv = document.createElement('canvas');
+      const gl = cv.getContext('webgl') || cv.getContext('experimental-webgl');
+      if (gl) {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        r.glMasked = [gl.getParameter(0x1F00), gl.getParameter(0x1F01)];
+        r.glUnmasked = ext
+          ? [gl.getParameter(ext.UNMASKED_VENDOR_WEBGL),
+             gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)]
+          : null;
+      } else { r.glMasked = null; r.glUnmasked = null; }
+    } catch (e) { r.glErr = String(e); }
+    // canvas 指纹哈希：固定内容+不透明底（半透明边缘 premultiply 往返
+    // 有物理舍入，不采），同档两次 open 应相同——跨 open 比对用它。
+    try {
+      const cv2 = document.createElement('canvas');
+      cv2.width = 240; cv2.height = 60;
+      const c2 = cv2.getContext('2d');
+      c2.fillStyle = '#f0f0f0'; c2.fillRect(0, 0, 240, 60);
+      c2.fillStyle = '#123456'; c2.font = '16px Arial';
+      c2.fillText('cinlan-fp-check<canvas> 0123', 8, 30);
+      c2.fillStyle = 'rgba(64,128,200,1)';
+      c2.beginPath(); c2.arc(200, 30, 18, 0, 7); c2.fill();
+      const s = cv2.toDataURL();
+      let h = 0x811c9dc5;
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193);
+      }
+      r.canvasHash = (h >>> 0).toString(16);
+    } catch { r.canvasHash = null; }
     return r;
   })()`, 8000, { reload: true });
 
@@ -275,25 +334,78 @@ async function selfcheck(meta, dirId) {
   const add = (item, expected, actual, pass) =>
     checks.push({ item, expected, actual, pass });
   add('webdriver', false, report.webdriver, report.webdriver === false);
+
+  // ———— 平台一致性：UA / CH-UA / navigator.platform / oscpu / WebGL ————
+  const plat = profile.platform || 'windows';
+  const _PLAT = {
+    windows: { np: /^Win/, osc: /Windows NT/, ua: /Windows NT/,
+               ud: 'Windows', gl: /ANGLE/i,
+               glNo: /swiftshader|llvmpipe|softpipe/i },
+    macos: { np: /^Mac/, osc: /Mac OS X/, ua: /Mac OS X|Macintosh/,
+             ud: 'macOS', gl: /Apple|Metal/i,
+             glNo: /swiftshader|llvmpipe/i },
+    linux: { np: /Linux/, osc: /Linux/, ua: /Linux/, ud: 'Linux',
+             gl: null, glNo: null },
+  };
+  const exp = _PLAT[plat] || _PLAT.windows;
+  add('ua-platform', plat, report.ua, exp.ua.test(report.ua || ''));
+  add('navigator.platform', exp.np.source, report.platform,
+      exp.np.test(report.platform || ''));
+  if (report.oscpu) {
+    add('oscpu', exp.osc.source, report.oscpu,
+        exp.osc.test(report.oscpu));
+  }
+  if (report.uaDataPlatform) {
+    add('ch-ua-platform', exp.ud, report.uaDataPlatform,
+        report.uaDataPlatform === exp.ud);
+  }
+  if (report.glUnmasked) {
+    const [gv, gr] = report.glUnmasked;
+    if (exp.gl) {
+      add('webgl-renderer', exp.gl.source + ' && !' + exp.glNo.source, gr,
+          exp.gl.test(gr) && !exp.glNo.test(gr));
+      add('webgl-vendor', /^Google Inc\./.source, gv,
+          /^Google Inc\./.test(gv));
+    }
+  } else {
+    add('webgl', 'context', report.glErr || 'no webgl', false);
+  }
+  if (report.glMasked) {
+    add('webgl-masked', 'WebKit / WebKit WebGL', report.glMasked.join(' / '),
+        report.glMasked[0] === 'WebKit'
+        && report.glMasked[1] === 'WebKit WebGL');
+  }
+
   if (fi.language) {
     add('language', fi.language, report.language,
         report.language === fi.language);
     add('languages[0]', fi.language, report.languages?.[0],
         report.languages?.[0] === fi.language);
+    const base = fi.language.split('-')[0];
+    add('voice-langs', '含 ' + base, (report.voiceLangs || []).join(','),
+        (report.voiceLangs || [])
+          .some((l) => String(l).split('-')[0] === base));
   }
   if (fi.timezone) {
     add('timezone', fi.timezone, report.timezone,
         report.timezone === fi.timezone);
   }
   add('window<=screen', true,
-      `${report.screen.ow}x${report.screen.oh} on ${report.screen.aw}x${report.screen.ah}`,
+      `${report.screen.ow}x${report.screen.oh} on ${report.screen.aw}x${report.screen.ah} dpr=${report.dpr}`,
       report.screen.ow <= report.screen.aw &&
-      report.screen.oh <= report.screen.ah);
+      report.screen.oh <= report.screen.ah && report.dpr >= 1);
   add('cores', '>=4', report.cores, report.cores >= 4);
   add('voices', '>=1', report.voices, report.voices >= 1);
   add('devices', '>=1', report.devices, report.devices >= 1);
-  return { dirId, ok: checks.every((c) => c.pass !== false),
-           checks, snapshot: report };
+  return {
+    dirId,
+    ok: checks.every((c) => c.pass !== false),
+    checks,
+    platform: plat,
+    webrtc: profile.webrtc || 'disable',
+    webrtcExitIp: profile.webrtcExitIp || null,
+    snapshot: report,
+  };
 }
 
 /**
@@ -390,7 +502,10 @@ export async function startRoxy(options = {}) {
           osVersion: body.osVersion || '11',
           coreVersion: body.coreVersion || '150',
           proxyInfo: body.proxyInfo || { proxyMethod: 'noproxy', proxyCategory: 'noproxy' },
-          fingerInfo: body.fingerInfo || { randomFingerprint: true },
+          // 默认钉档：不显式给 fingerInfo 的新档 open 恒复用 create 的
+          // seed（商用指纹浏览器同款行为）。要旧随机行为请显式传
+          // fingerInfo:{randomFingerprint:true} 或 {pinFingerprint:false}。
+          fingerInfo: body.fingerInfo || { pinFingerprint: true },
           createdAt: now,
         };
         saveMeta(meta);

@@ -30,10 +30,19 @@ export async function isAlive(pid) {
     try { process.kill(pid, 0); return true; } catch { return false; }
   }
   return new Promise((resolve) => {
-    execFile('tasklist', ['/FI', `PID eq ${pid}`, '/NH'], (err, stdout) => {
-      if (err) return resolve(false);
-      resolve(String(stdout).includes(String(pid)));
-    });
+    // 沙箱/受限环境 spawn EPERM：视作活着（reconcile 不该因此崩）。
+    let child;
+    try {
+      child = execFile('tasklist', ['/FI', `PID eq ${pid}`, '/NH'],
+        (err, stdout) => {
+          if (err) return resolve(false);
+          resolve(String(stdout).includes(String(pid)));
+        });
+    } catch (err) {
+      if (err && err.code === 'EPERM') return resolve(true);
+      return resolve(false);
+    }
+    child.on('error', (err) => resolve(!!(err && err.code === 'EPERM')));
   });
 }
 
